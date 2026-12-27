@@ -42,6 +42,9 @@ test("exactly one skill points to the installed binary", () => {
   assert.match(frontMatter[1], /^name:\s*codex-board\s*$/m);
   assert.match(frontMatter[1], /^description:\s*\S/m);
   assert.ok(content.includes("../../bin/codex-board"));
+  for (const command of ["diagnose api:T001", "diagnose NAME", "--anvil", "wait --timeout 2"]) {
+    assert.ok(content.includes(command), `missing operator guidance for ${command}`);
+  }
   const yaml = read(`${skills}/codex-board/agents/openai.yaml`);
   assert.match(yaml, /display_name:\s*["']?Codex Board/);
   assert.match(yaml, /default_prompt:.*\$codex-board/);

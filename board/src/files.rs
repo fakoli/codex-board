@@ -30,7 +30,10 @@ pub fn now_ms() -> u64 {
 
 pub fn refuse_links(path: &Path) -> Result<()> {
     ensure!(
+        // Registry and installer ownership are compared as exact strings.
+        // Path components alone silently collapse dots and extra separators.
         path.is_absolute()
+            && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
             && !path
                 .components()
                 .any(|part| matches!(part, Component::ParentDir)),
@@ -303,6 +306,10 @@ mod tests {
         let (_tmp, dir) = root();
         assert!(refuse_links(Path::new("relative/file")).is_err());
         assert!(refuse_links(&dir.join("a/../b")).is_err());
+        for alias in ["a/./b", "a//b", "a/b/", "a/b/."] {
+            assert!(refuse_links(&dir.join(alias)).is_err(), "{alias}");
+        }
+        refuse_links(&dir.join("a/b")).unwrap();
         assert!(relative("a/../b").is_err());
         assert!(relative(".git/config").is_err());
         let target = dir.join("target.json");

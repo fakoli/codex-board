@@ -242,6 +242,7 @@ pub fn launch(board: &Board, record: &mut Value, stage: &str) -> Result<()> {
     let ticket = files::id();
     record["phase"] = json!(stage);
     record["ticket"] = json!(ticket);
+    record["phase_started_at_ms"] = json!(files::now_ms());
     board.save_record(record)?;
     let mut child = files::clean_command(env::current_exe()?)
         .arg("__phase")
@@ -323,8 +324,8 @@ pub fn phase(args: &[String]) -> Result<()> {
         "Stale dispatch"
     );
     let lock = board.writer(attempt)?;
-    lock.try_lock()
-        .context("Another writer owns this attempt")?;
+    // A status reader may briefly hold the lock. Validate the ticket after it exits.
+    lock.lock()?;
     let mut record = board.record(task)?;
     ensure!(
         record["ticket"] == *ticket && !ticket.is_empty(),

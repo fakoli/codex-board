@@ -38,6 +38,12 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
         &json!({"name":name,"tools":["anvil_packet","board_inbox","board_post"]}),
     )?;
     let folder = profiles::directory(&root, &project, name)?;
+    let assert_timing = |state: &Value| {
+        let elapsed = state["elapsed_ms"].as_u64().unwrap();
+        assert!(elapsed >= state["stage_elapsed_ms"].as_u64().unwrap());
+        assert!(state["heartbeat_age_ms"].as_u64().unwrap() <= 5000);
+        assert!(state["activity_age_ms"].as_u64().unwrap() <= elapsed);
+    };
     let result = workers::converse(&root, &profile, "auto", |question, state| {
         let index = state["slow_replies"]
             .as_array()
@@ -49,10 +55,12 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
             let waiting = workers::snapshot(&folder)?;
             if waiting["slow_replies"][index]["stage"] == question["tool"] {
                 assert_eq!(waiting["status"], "waiting");
+                assert_eq!(waiting["stage"], question["tool"]);
                 assert_eq!(
                     waiting["slow_replies"][index]["question_id"],
                     question["id"]
                 );
+                assert_timing(&waiting);
                 break;
             }
             ensure!(Instant::now() < deadline, "No immediate slow reply record");
@@ -73,6 +81,9 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
         assert!(result["timings"][stage][0].is_number(), "{stage}");
     }
     let waited = workers::converse(&root, &profile, "deliberate", |_, _| {
+        let waiting = workers::snapshot(&folder)?;
+        assert_eq!(waiting["stage"], "peer_wait");
+        assert_timing(&waiting);
         thread::sleep(Duration::from_millis(150));
         Ok("[]".into())
     })?;
@@ -96,7 +107,9 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
             let state = workers::snapshot(&folder)?;
             if state["delayed"] == true {
                 assert_eq!(state["status"], "busy");
+                assert_eq!(state["stage"], "model");
                 assert!(state["heartbeat_at"].as_f64() > state["last_activity_at"].as_f64());
+                assert_timing(&state);
                 assert!(
                     state["activity_age_ms"]
                         .as_u64()

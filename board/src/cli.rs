@@ -85,6 +85,13 @@ enum Command {
     Start(Selection),
     /// Inspect live owners, questions, phases and timing
     Status,
+    /// Explain a named worker or qualified task's current progress
+    Diagnose {
+        target: String,
+        /// Query matching metadata through the operator's local anvil-serving CLI
+        #[arg(long)]
+        anvil: bool,
+    },
     /// List unread events or resume from a sequence number
     Messages {
         #[arg(long)]
@@ -191,6 +198,21 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
             )
         }
         Worker(command) => direct::worker(&files::private_dir(&root)?, &repo, command),
+        Diagnose { target, anvil } => {
+            let (phase, state) = if target.contains(':') {
+                Board::current(&root, &repo)?
+                    .context("No current run")?
+                    .observation(&target)?
+            } else {
+                let directory = crate::profiles::directory(&root, &repo, &target)?;
+                let state = workers::snapshot(&directory)?;
+                (
+                    state["status"].as_str().unwrap_or("unknown").to_owned(),
+                    state,
+                )
+            };
+            Ok(diagnostics::report(&root, &phase, &state, anvil))
+        }
         Preview(selection) => {
             let anvil = Anvil::new(&repo)?;
             let mut view =
@@ -276,12 +298,21 @@ pub fn run() -> Result<()> {
         std::thread::scope(|scope| {
             let (done, pending) = std::sync::mpsc::channel();
             scope.spawn(move || {
-                let remaining =
-                    Duration::from_millis(timing::TARGET_MS).saturating_sub(start.elapsed());
-                let elapsed = pending
-                    .recv_timeout(remaining)
-                    .unwrap_or_else(|_| start.elapsed());
-                timing::flag_slow(stage, elapsed);
+                let limit = Duration::from_millis(timing::TARGET_MS);
+                loop {
+                    match pending.recv_timeout(limit.saturating_sub(start.elapsed())) {
+                        Ok(elapsed) => {
+                            timing::flag_slow(stage, elapsed);
+                            break;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            if !timing::flag_slow(stage, start.elapsed()) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                }
             });
             let result = execute(cli, start, Some(stage));
             let _ = done.send(start.elapsed());
@@ -584,6 +615,10 @@ mod direct {
                                 | "last_activity"
                                 | "last_activity_at"
                                 | "heartbeat_at"
+                                | "stage"
+                                | "stage_elapsed_ms"
+                                | "elapsed_ms"
+                                | "heartbeat_age_ms"
                                 | "delayed"
                                 | "activity_age_ms"
                                 | "slow_reply_count"
@@ -593,5 +628,265 @@ mod direct {
             }
         }
         Ok(Value::Array(rows))
+    }
+}
+
+// Only the coordinator can opt into an operator diagnostic read. Never forward
+// the CLI's raw output, prompts, tool arguments, request IDs or connection data.
+mod diagnostics {
+    use super::*;
+
+    fn matching(data: &Value, state: &Value, active: bool) -> Option<Value> {
+        let session = state["session_id"].as_str()?;
+        if data["schema"] != "anvil-router-diagnosis/v1"
+            || data["session_id"] != session
+            || data["active"] != active
+        {
+            return None;
+        }
+        let mut rows = data["requests"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["session_id"] == session);
+        if active {
+            let Some(row) = rows.next() else {
+                return Some(json!({"status":"no_active_match"}));
+            };
+            if rows.next().is_some() {
+                return Some(json!({"status":"ambiguous"}));
+            }
+            let live = &row["active"];
+            let phase = live["phase"].as_str().filter(|p| {
+                matches!(
+                    *p,
+                    "checking" | "queued" | "admitted" | "dispatched" | "streaming"
+                )
+            });
+            return Some(json!({
+                "status":"active","phase":phase,
+                "elapsed_ms":live["elapsed_ms"].as_u64(),
+                "last_activity_ms":live["last_activity_ms"].as_u64(),
+                "admission_wait_ms":row["admission_wait_ms"].as_u64(),
+                "estimated_input_tokens":live["estimated_input_tokens"].as_u64(),
+                "input_tokens":live["input_tokens"].as_u64(),
+                "output_tokens":live["output_tokens"].as_u64()
+            }));
+        }
+        let ids = state["requests"].as_array()?;
+        let row = rows
+            .filter(|r| {
+                r["gateway_request_id"].is_string() && ids.contains(&r["gateway_request_id"])
+            })
+            .max_by_key(|r| r["timing"]["latency_ms"].as_u64())?;
+        Some(json!({
+            "status":"slowest_matched","truncated":data["truncated"].as_bool(),
+            "elapsed_ms":row["timing"]["latency_ms"].as_u64(),
+            "first_content_ms":row["timing"]["time_to_first_content_ms"].as_u64(),
+            "admission_wait_ms":row["admission_wait_ms"].as_u64(),
+            "input_tokens":(row["usage"]["prompt_source"]=="upstream").then(||row["usage"]["prompt_tokens"].as_u64()),
+            "estimated_input_tokens":(row["usage"]["prompt_source"]=="estimated").then(||row["usage"]["prompt_tokens"].as_u64()),
+            "output_tokens":(row["usage"]["completion_source"]=="upstream").then(||row["usage"]["completion_tokens"].as_u64()),
+            "estimated_output_tokens":(row["usage"]["completion_source"]=="estimated").then(||row["usage"]["completion_tokens"].as_u64()),
+            "limit_reached":row["finish_reason"].as_str().map(|s| s=="length")
+        }))
+    }
+
+    fn inspect(root: &Path, state: &Value) -> Option<Value> {
+        let session = state["session_id"].as_str()?;
+        if !state["model"].as_str()?.starts_with("anvil/")
+            || !(1..=128).contains(&session.len())
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            return None;
+        }
+        // A question or local check can finish while a diagnostic query runs.
+        // Do not attribute the following model turn to that earlier wait.
+        if state["status"] == "waiting" {
+            return Some(json!({"status":"not_applicable"}));
+        }
+        let active = state["running"] == true && state["status"] != "idle";
+        let mut command = files::clean_command("anvil-serving");
+        command.current_dir(root).args([
+            "router",
+            "diagnose",
+            "--session-id",
+            session,
+            "--timeout",
+            "1",
+            "--json",
+        ]);
+        if active {
+            command.arg("--active");
+        }
+        let output =
+            files::run_bounded(&mut command, None, Duration::from_millis(1500), 1024 * 1024)
+                .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let response: Value = serde_json::from_slice(&output.stdout).ok()?;
+        if response["ok"] != true {
+            return None;
+        }
+        matching(&response["data"], state, active)
+    }
+
+    fn guidance(stage: &str, router: &Value, quiet: bool) -> &'static str {
+        match stage {
+            "ask_codex" => "Waiting for the coordinator. Answer the current question.",
+            "peer_wait" => "Waiting for a peer. Check messages and the recipient's activity.",
+            "run_checks" | "extra_test" | "submit_checks" => {
+                "Checks are running. Inspect check progress before intervening."
+            }
+            "board_post" | "board_inbox" | "anvil_packet" => {
+                "Keep the request. Check journal contention and the worker heartbeat."
+            }
+            "interrupted" | "reconcile" => "Reconcile live writers and the claim before resuming.",
+            _ if router["phase"] == "queued" => {
+                "Admission queue. Hold new assignments and keep the current request."
+            }
+            _ if router["last_activity_ms"]
+                .as_u64()
+                .is_some_and(|age| age >= timing::PROGRESS_MS) =>
+            {
+                "Upstream is quiet. Inspect the matching local request before changing course."
+            }
+            _ if router["phase"] == "streaming" => {
+                "Streaming. Keep the worker running. Narrow the next brief if output is long."
+            }
+            _ if router["limit_reached"] == true => {
+                "Output limit reached. Split the next assignment and preserve this attempt."
+            }
+            _ if router["status"] == "slowest_matched" => {
+                "Compare admission, first content and output size before adjusting the next brief."
+            }
+            _ if quiet => {
+                "No recent Pi activity. Check the heartbeat and local request. Missing data alone does not prove a stall."
+            }
+            _ => "Follow worker progress. Preserve the current assignment.",
+        }
+    }
+
+    pub(super) fn report(root: &Path, phase: &str, state: &Value, anvil: bool) -> Value {
+        let stage = state["stage"].as_str().unwrap_or(phase);
+        let router = if anvil {
+            inspect(root, state).unwrap_or_else(|| json!({"status":"unavailable"}))
+        } else {
+            json!({"status":"disabled"})
+        };
+        let late = state["running"] == true
+            && state["heartbeat_age_ms"]
+                .as_u64()
+                .is_some_and(|age| age > timing::PROGRESS_MS);
+        let quiet = state["delayed"] == true || late;
+        let action = if late {
+            "Heartbeat overdue. Check the controller and preserve the assignment."
+        } else {
+            guidance(stage, &router, quiet)
+        };
+        let mut report = json!({"phase":phase,"stage":stage,"router":router,"guidance":action,"heartbeat_overdue":late});
+        let elapsed = state["stage_elapsed_ms"].as_u64().unwrap_or(0);
+        report["notice"] = json!(if late {
+            Some("heartbeat_overdue")
+        } else if timing::automatic(stage) && elapsed > timing::TARGET_MS {
+            Some("slow_board_reply")
+        } else if matches!(stage, "ask_codex" | "peer_wait") {
+            Some("waiting_for_answer")
+        } else if matches!(stage, "run_checks" | "extra_test" | "submit_checks") {
+            Some("running_checks")
+        } else if router["phase"] == "queued" {
+            Some("admission_queue")
+        } else if router["last_activity_ms"]
+            .as_u64()
+            .is_some_and(|n| n >= timing::PROGRESS_MS)
+        {
+            Some("upstream_quiet")
+        } else if stage == "model" && elapsed >= timing::PROGRESS_MS {
+            Some("long_model_request")
+        } else if quiet {
+            Some("no_recent_activity")
+        } else {
+            None
+        });
+        if let Some(stages) = state["timings"].as_object() {
+            for (key, values) in stages {
+                if let Some(numbers) = values.as_array() {
+                    report["timings_ms"][key] =
+                        json!(numbers.iter().filter_map(Value::as_f64).sum::<f64>());
+                }
+            }
+        }
+        for key in [
+            "running",
+            "elapsed_ms",
+            "stage_elapsed_ms",
+            "heartbeat_age_ms",
+            "last_activity",
+            "activity_age_ms",
+            "delayed",
+            "model_turns",
+            "http_responses",
+            "context_window",
+            "context_tokens",
+        ] {
+            report[key] = state[key].clone();
+        }
+        let misses = state["slow_replies"].as_array();
+        report["slow_reply_count"] = json!(misses.map(Vec::len));
+        if let Some(last) = misses.and_then(|list| list.last()) {
+            report["last_slow_reply"] =
+                json!({"stage":last["stage"], "flagged_ms":last["elapsed_ms"]});
+        }
+        report
+    }
+
+    #[test]
+    fn match_only_expected_session_and_receipts() {
+        let mut state = json!({"session_id":"trial","requests":["selected"],"stage":"model",
+            "running":true,"stage_elapsed_ms":7400,"question":{"text":"PRIVATE"}});
+        let mut data = json!({"schema":"anvil-router-diagnosis/v1","active":true,"session_id":"trial",
+            "requests":[{"session_id":"foreign"},{"session_id":"trial","admission_wait_ms":0,
+                "active":{"phase":"streaming","last_activity_ms":10,"estimated_input_tokens":3100},
+                "route":"PRIVATE"}]});
+        let active = matching(&data, &state, true).unwrap();
+        assert_eq!(active["estimated_input_tokens"], 3100);
+        assert_eq!(active["admission_wait_ms"], 0);
+        assert!(active["output_tokens"].is_null() && !active.to_string().contains("PRIVATE"));
+        assert!(guidance("model", &active, true).contains("Streaming"));
+        data["requests"][0]["session_id"] = json!("trial");
+        assert_eq!(
+            matching(&data, &state, true).unwrap()["status"],
+            "ambiguous"
+        );
+        data["active"] = json!(false);
+        data["requests"] = json!([
+            {"session_id":"trial","gateway_request_id":"unrelated","timing":{"latency_ms":999}},
+            {"session_id":"trial","gateway_request_id":"selected","timing":{"latency_ms":25},
+                "usage":{"prompt_source":"estimated","prompt_tokens":70,"completion_source":"upstream","completion_tokens":9}}
+        ]);
+        let done = matching(&data, &state, false).unwrap();
+        assert_eq!(done["elapsed_ms"], 25);
+        assert_eq!(done["output_tokens"], 9);
+        assert_eq!(done["estimated_input_tokens"], 70);
+        assert!(done["input_tokens"].is_null());
+        data["session_id"] = json!("other");
+        assert!(matching(&data, &state, false).is_none());
+        let off = report(Path::new("/"), "working", &state, false);
+        assert_eq!(off["router"]["status"], "disabled");
+        assert_eq!(off["notice"], "long_model_request");
+        assert!(!off.to_string().contains("PRIVATE"));
+        state["model"] = json!("anvil/llm.primary");
+        state["stage"] = json!("ask_codex");
+        state["status"] = json!("waiting");
+        let waiting = report(Path::new("/"), "waiting", &state, true);
+        assert_eq!(waiting["notice"], "waiting_for_answer");
+        assert_eq!(waiting["router"]["status"], "not_applicable");
+        state["model"] = json!("fixture/local");
+        state["stage"] = json!("extra_test");
+        let test = report(Path::new("/"), "verifying", &state, true);
+        assert_eq!(test["router"]["status"], "unavailable");
+        assert_eq!(test["notice"], "running_checks");
     }
 }

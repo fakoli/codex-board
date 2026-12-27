@@ -131,6 +131,37 @@ submit. Confirm completion in Anvil. The owner reviews and integrates the
 change separately. Dependent work waits until the prerequisite code is on
 its actual base. Use `close` once the run has settled.
 
+## Diagnose a slow worker
+
+```sh
+"$board" diagnose api:T001
+"$board" diagnose implementer
+```
+
+Use a qualified task ID for plan work and a name for a direct worker. Check
+`phase`, `stage`, `stage_elapsed_ms` and `last_activity`. Compare
+`activity_age_ms` with `heartbeat_age_ms`. A heartbeat proves the controller
+is reporting, even when Pi is waiting. Follow `notice` and `guidance`. Preserve
+the assignment, model and evidence. Use `wait --timeout 2` between plan updates
+during diagnosis. Stage totals in `timings_ms` can overlap.
+
+For one [authorized local lookup](security.md#what-leaves-the-machine), run
+`"$board" diagnose api:T001 --anvil`. Compare `router.admission_wait_ms` with
+request duration and time since the last upstream activity. Label estimated
+token counts separately. Missing values and `null` mean unknown. For a closed
+worker, `slowest_matched` describes the slowest matching request in the
+returned history. Check `truncated` for incomplete history and `limit_reached`
+for a model output limit.
+
+| Signal | Action |
+| --- | --- |
+| Waiting for Codex or a peer | Answer the question or message the peer. |
+| Checks running | Inspect progress and let checks finish. |
+| Admission queued | Hold new assignments and keep the request. |
+| Long streaming | Keep it running. Narrow the next brief if output is long. |
+| Quiet or unknown telemetry | Check heartbeat and the matching request. Missing data alone cannot prove a stall. |
+| Late heartbeat | Check the controller and preserve the assignment. |
+
 ## Rollback and removal
 
 Pause dispatch if installation checks fail. Reconcile active work and claims,
@@ -145,6 +176,9 @@ managed plugin and marketplace and removes their package files. If ownership
 or contents differ, inspect the conflict before trying again. Preserve
 unrelated files and installations.
 
+For an upgrade, install the chosen revision with the same home and registry.
+The installer checks the registered version against its cached manifest and
+refuses unexpected files. Use the new binary path from the installer.
 For rollback, install from the previous trusted source revision using
 [Getting started](../README.md#getting-started). Keep Anvil and Pi settings
 intact. Check `doctor` and `status` in a fresh session before dispatching.

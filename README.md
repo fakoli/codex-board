@@ -52,6 +52,9 @@ After reviewing the preview, tell Codex which plans to start. The
 [operator guide](docs/operations.md) covers named roles, private task briefs,
 progress, recovery and removal. No separate board service is required.
 
+If a task seems slow, ask Codex to [diagnose the delay](docs/operations.md#diagnose-a-slow-worker)
+or run `"$board" diagnose api:T001` to see the current stage and last activity.
+
 ## Project
 
 - [Testing and release evidence](docs/testing.md)

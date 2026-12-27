@@ -19,6 +19,12 @@ explicit loopback and may use the same kind of file reference. Board records
 the approved aliases, provider digest and paths. Pi can read its selected key
 file and reduced provider configuration. Workers receive no ambient API keys.
 
+By default, `diagnose` reads local Board state. Use `--anvil` only with an
+authorized local Anvil Serving configuration. This option lets the local
+`anvil-serving` CLI send a private session ID to its configured router.
+Board reports selected timing and usage metadata. It omits prompts, request
+and session IDs, raw logs and connection details. Keep reports private.
+
 ## Loopback setup
 
 For a local OpenAI-compatible server, put the model in a private Pi catalog

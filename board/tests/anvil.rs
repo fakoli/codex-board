@@ -54,6 +54,29 @@ fn never_initializes_or_selects_an_unapproved_plan() -> Result<()> {
 }
 
 #[test]
+fn rejects_home_aliases_into_the_state_directory() -> Result<()> {
+    fixture(|f| {
+        let state = Anvil::new(&f.repo)?.state;
+        let alias = f.root.join("alias");
+        std::os::unix::fs::symlink(&state, &alias)?;
+        let preview = |home: &Path| {
+            Command::new(env!("CARGO_BIN_EXE_codex-board"))
+                .current_dir(&f.repo)
+                .env("HOME", home)
+                .arg("--root")
+                .arg(f.root.join("registry"))
+                .args(["preview", "demo"])
+                .output()
+        };
+        assert!(preview(&f.root)?.status.success());
+        let output = preview(&alias)?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("dedicated Anvil state"));
+        Ok(())
+    })
+}
+
+#[test]
 fn read_only_qualified_preview_and_explicit_claims() -> Result<()> {
     fixture(|f| {
         f.add_plan("other", &PRD.replace("sample.mjs", "other.mjs"))?;
