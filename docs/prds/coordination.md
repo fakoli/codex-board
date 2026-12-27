@@ -32,7 +32,7 @@ As a project owner, I want to preview two plans without changing either. As a co
 
 ## Success Metrics & KPIs
 
-In every acceptance run, require zero out-of-scope claims, zero duplicate deliveries after replay, and assignment of independent ready work on the first eligible scheduling pass. A blocked task must never delay a ready sibling on a free slot. Measure the 95th percentile of local Board reply latency against a 100 ms target. Include launch through durable acknowledgment for the installed CLI and measure the warm Pi tool path separately. Flag each miss immediately with its affected stage. Preserve active work. Report model time, test execution, startup and deliberate waiting separately.
+In every acceptance run, require zero out-of-scope claims, zero duplicate deliveries after replay, and assignment of independent ready work on the first eligible scheduling pass. A blocked task must never delay a ready sibling on a free slot. Measure the 95th percentile of local Board reply latency against a 100 ms target. Include launch through durable acknowledgment for the installed CLI and measure the warm Pi tool path separately. Flag each miss immediately with its affected stage. Preserve active work. The CLI population starts at process launch and ends at the durable acknowledgment. The warm path starts when a nonwaiting Pi tool requests a Board operation and ends when the controller writes the reply. Exclude model generation, Pi cold start, deliberate waiting and test or check execution from both populations. Time and report those excluded stages separately.
 
 ## Architecture & Technical Constraints
 
@@ -96,7 +96,7 @@ Keep ordered messages and unread positions in private local storage. Measure mon
 
 **Acceptance criteria:**
 
-- Reconnect, retries, duplicate posts, cross-project reads, late replies and competing coordinators preserve custody and a single delivery. Timing samples distinguish waits and flag individual breaches.
+- Reconnect, retries, duplicate posts, cross-project reads, late replies and competing coordinators preserve custody and a single delivery. Measure CLI and warm automatic replies separately, exclude model, intentional wait, Pi startup and check durations, and flag individual breaches with the affected stage.
 
 **Verification:**
 

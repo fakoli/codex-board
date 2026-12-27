@@ -120,7 +120,7 @@ Preserve the license and attribution. Keep the Pi extension limited to granted t
 **Feature:** F002
 **Requirements:** R003
 **Dependencies:** T005, T006
-**Likely files:** board/src/rpc.rs, board/src/workers.rs, board/tests/workers.rs, board/src/lib.rs
+**Likely files:** board/src/rpc.rs, board/src/workers.rs, board/tests/workers.rs, board/tests/common/pi.rs, board/src/lib.rs
 
 Control each conversation independently with local IPC. Track startup, model turns, waiting, tools and handoff durations.
 
