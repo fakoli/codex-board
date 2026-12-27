@@ -323,8 +323,8 @@ pub fn phase(args: &[String]) -> Result<()> {
         "Stale dispatch"
     );
     let lock = board.writer(attempt)?;
-    lock.try_lock()
-        .context("Another writer owns this attempt")?;
+    // A status reader may briefly hold the lock. Validate the ticket after it exits.
+    lock.lock()?;
     let mut record = board.record(task)?;
     ensure!(
         record["ticket"] == *ticket && !ticket.is_empty(),

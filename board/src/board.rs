@@ -233,13 +233,44 @@ impl Board {
     pub fn writer(&self, attempt: &str) -> Result<File> {
         private_lock(&self.path(attempt)?.with_extension("lock"))
     }
-    fn writing(&self, record: &Value) -> Result<bool> {
-        let file = self.writer(attempt_id(record)?)?;
+    fn try_writer(&self, task: &str) -> Result<Option<File>> {
+        let attempt = self.run.attempts.get(task).context("Unknown assignment")?;
+        let file = self.writer(attempt)?;
         match file.try_lock() {
-            Ok(()) => Ok(false),
-            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+
+    // The child clears the ticket before it can claim, verify or submit.
+    // A consumed ticket is never evidence that replay is safe.
+    fn unaccepted_phase(record: &Value) -> Option<&'static str> {
+        id(record["ticket"].as_str()?).ok()?;
+        match record["phase"].as_str()? {
+            "offered" => Some("offered"),
+            "verifying" => Some("candidate"),
+            "submitting" => Some("verified"),
+            _ => None,
+        }
+    }
+
+    // Under coordinator custody, revoke a late child's ticket while holding
+    // the same writer lock that it must acquire before accepting the phase.
+    fn recover(&self, task: &str) -> Result<(Value, bool)> {
+        let lock = self.try_writer(task)?;
+        let mut record = self.record(task)?;
+        if lock.is_some()
+            && let Some(phase) = Self::unaccepted_phase(&record)
+        {
+            record["phase"] = json!(phase);
+            record
+                .as_object_mut()
+                .context("Invalid assignment")?
+                .remove("ticket");
+            self.save_record(&record)?;
+        }
+        Ok((record, lock.is_none()))
     }
 
     pub fn messages(&self, after: Option<u64>, limit: usize) -> Result<Value> {
@@ -355,7 +386,7 @@ impl Board {
         let mut active = vec![];
         for task in self.run.attempts.keys() {
             let record = self.record(task)?;
-            if self.writing(&record)? {
+            if self.try_writer(task)?.is_none() {
                 active.push(json!({"task_id":task,"phase":record["phase"],"activity":self.activity(&record)?}));
             }
         }
@@ -401,9 +432,9 @@ impl Board {
         let _guard = self.guard()?;
         let anvil = anvil_with_identity(&self.run)?;
         for task in self.run.attempts.keys() {
-            let record = self.record(task)?;
+            let (record, writing) = self.recover(task)?;
             ensure!(
-                !self.writing(&record)? && self.activity(&record)?["running"] != true,
+                !writing && self.activity(&record)?["running"] != true,
                 "A worker is still active for {task}. Preserve the run."
             );
             let live = anvil.show(task)?;
@@ -438,10 +469,9 @@ impl Board {
         let mut holds = vec![];
         let mut settled = vec![];
         for task in self.run.attempts.keys() {
-            let mut record = self.record(task)?;
+            let (mut record, writing) = self.recover(task)?;
             let phase = text(&record, "phase")?.to_owned();
             let name = text(&record, "name")?.to_owned();
-            let writing = self.writing(&record)?;
             let target = retry.as_ref().filter(|(id, _, _)| id == task);
             if writing {
                 ensure!(
@@ -466,8 +496,7 @@ impl Board {
             }
             occupied.push(task.clone());
             ensure!(busy.insert(name), "Duplicate active worker");
-            // A saved offer without a ticket never reached a child. Only an
-            // explicit coordinator pass may finish preparing this dispatch.
+            // A saved offer without a ticket has no authorized child.
             if phase == "offered" && record.get("ticket").is_none() && retry.is_none() {
                 queue.push((record, "offered"));
                 continue;
@@ -718,7 +747,7 @@ impl Board {
                 "blockers":task["blockers"],"integrated":false});
             if self.run.attempts.contains_key(key) {
                 let record = self.record(key)?;
-                let working = self.writing(&record)?;
+                let working = self.try_writer(key)?.is_none();
                 let phase = text(&record, "phase")?;
                 let activity = self.activity(&record)?;
                 for field in ["name", "attempt", "phase", "model", "session_id", "error"] {
@@ -742,8 +771,8 @@ impl Board {
                     && anvil.current(&record["lease"]).is_err();
                 row["next_step"] = json!(if !lost
                     && !working
-                    && phase == "offered"
-                    && record.get("ticket").is_none()
+                    && (Self::unaccepted_phase(&record).is_some()
+                        || (phase == "offered" && record.get("ticket").is_none()))
                 {
                     "resume"
                 } else if lost
