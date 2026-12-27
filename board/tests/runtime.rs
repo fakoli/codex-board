@@ -401,3 +401,40 @@ fn private_scopes_and_exact_committed_bytes() -> Result<()> {
     assert!(!other_work.join("file.bin").exists());
     Ok(())
 }
+
+#[test]
+fn explicit_grants_and_model_limits_are_binding() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().canonicalize()?;
+    let root = files::private_dir(&project.join("registry"))?;
+    let (args, _) = fixture(&root)?;
+    runtime::configure(&root, &args)?;
+    let role = profiles::define(
+        &root,
+        &json!({
+            "name":"reader", "role":"Read staged context", "tools":"read,ask_codex",
+            "model":"local/a/other"
+        }),
+    )?;
+    assert_eq!(role["thinking"], "off");
+    assert_eq!(role["context_window"], 65536);
+    assert!(
+        profiles::bind(
+            &root,
+            &project,
+            &json!({"name":"reader","tools":"write","write":["draft"]})
+        )
+        .is_err()
+    );
+    let profile = profiles::bind(&root, &project, &json!({"name":"reader","tools":"read"}))?;
+    assert_eq!(profile["tools"], json!(["read"]));
+    for (key, invalid) in [
+        ("thinking", json!("low")),
+        ("context_window", json!(131072)),
+    ] {
+        let mut args = json!({"name":"reviewer","model":"local/a/other"});
+        args[key] = invalid;
+        assert!(profiles::bind(&root, &project, &args).is_err());
+    }
+    Ok(())
+}
