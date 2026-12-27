@@ -678,6 +678,16 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_eq!(row["verdict"], "pass");
         assert_eq!(row["status"], "claimed");
         let mut accepted = codex_board::files::read_json(&record_path)?;
+        // Local completion alone cannot authorize integration.
+        let mut inconsistent = accepted.clone();
+        inconsistent["phase"] = json!("done");
+        codex_board::files::atomic_json(&record_path, &inconsistent)?;
+        let snapshot = status()?;
+        let row = &snapshot["tasks"][0];
+        assert_eq!(row["status"], "claimed");
+        assert_eq!(row["phase"], "reconcile");
+        assert_eq!(row["next_step"], "reconcile");
+        assert_eq!(row["integrated"], false);
         // A child that already consumed its ticket may have submitted.
         accepted["phase"] = json!("submitting");
         assert_eq!(accepted.get("ticket"), Some(&Value::Null));
