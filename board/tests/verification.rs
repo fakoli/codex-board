@@ -6,7 +6,8 @@ mod pi;
 use anyhow::{Context, Result};
 use codex_board::{
     anvil::Anvil,
-    files::{git, id},
+    files::{git, id, private_dir, read_json, write_new},
+    runtime,
 };
 use common::{Fixture, fixture};
 use serde_json::{Value, json};
@@ -46,6 +47,8 @@ const REVIEW: &str = r#"
     } else if (!profile.prompt.endsWith("bad probe") && (!result.passed || !result.output.includes("probe ok"))) {
       process.exit(6);
     }
+    if (profile.prompt.endsWith("malformed"))
+      return settle('{"verdict":"pass","summary":"observed "word"","evidence":{"C1":"checked"}}');
     const verdict = profile.prompt.endsWith("changes") ? "changes_required" : profile.prompt.endsWith("blocked") ? "blocked" : "pass";
     const evidence = profile.prompt.endsWith("missing") ? {} :
       profile.prompt.endsWith("wrong key") ? {C2:"wrong criterion"} : {C1:"Read and ran the sample."};
@@ -82,6 +85,11 @@ fn only_latest_fresh_read_only_review_can_authorize_the_exact_commit() -> Result
             authorize(&anvil, &registry, &assignment, &initial)?,
             assignment["candidate"]["commit"]
         );
+        assignment["review"] = json!({"focus":"malformed"});
+        let invalid = verify(&anvil, &registry, &assignment).unwrap_err();
+        assert!(invalid.to_string().contains("Invalid verifier decision"));
+        assignment["review"] = json!({});
+        assert!(authorize(&anvil, &registry, &assignment, &initial).is_err());
         let next = verify(&anvil, &registry, &assignment)?;
         for field in ["session_id", "scope"] {
             assert_ne!(initial[field], next[field]);
@@ -157,6 +165,50 @@ fn missing_evidence_wrong_keys_and_negative_decisions_never_pass() -> Result<()>
         }
         assignment["review"] = json!({"profile":"implementer"});
         assert!(verify(&anvil, &registry, &assignment).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn built_in_review_fits_small_non_reasoning_model_without_overriding_explicit_choices() -> Result<()>
+{
+    fixture(|fixture| {
+        let (anvil, registry, assignment) = candidate(fixture, false, CANDIDATE)?;
+        let small = fixture.root.join("small-registry");
+        private_dir(&small)?;
+        let program = registry.join("pi-coding-agent/dist/bundle/cli.js");
+        let models = small.join("models.json");
+        let mut catalog = read_json(&registry.join("models.json"))?;
+        catalog["providers"]["fixture"]["models"][0]["reasoning"] = json!(false);
+        catalog["providers"]["fixture"]["models"][0]["contextWindow"] = json!(65536);
+        write_new(&models, &catalog)?;
+        let capabilities = runtime::configure(
+            &small,
+            &json!({
+                "pi": program,
+                "models_file": models,
+                "trust_local": true,
+                "allow_model": ["fixture/fixture"],
+                "allow_node_tests": false
+            }),
+        )?;
+        assert_eq!(capabilities["fixture/fixture"]["thinking"], json!(["off"]));
+        assert_eq!(
+            capabilities["fixture/fixture"]["context_window"],
+            json!(65536)
+        );
+        let receipt = verify(&anvil, &small, &assignment)?;
+        assert_eq!(receipt["model"], json!("fixture/fixture"));
+        assert_eq!(receipt["thinking"], json!("off"));
+        assert_eq!(receipt["context_window"], json!(65536));
+        for review in [
+            json!({"thinking":"medium"}),
+            json!({"context_window":131072}),
+        ] {
+            let mut incompatible = assignment.clone();
+            incompatible["review"] = review;
+            assert!(verify(&anvil, &small, &incompatible).is_err());
+        }
         Ok(())
     })
 }

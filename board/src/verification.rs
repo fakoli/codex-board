@@ -19,7 +19,7 @@ in a disposable offline copy. Use relative paths from the working directory.
 If behavior is missing, request changes. If evidence is incomplete, report blocked.
 Finish with only a JSON object. Use verdict \"pass\", \"changes_required\" or \"blocked\", a short
 \"summary\", and \"evidence\" as an object keyed by the supplied criterion IDs. For a pass, use exactly
-those keys and combine all observations for each criterion in a single string. No code fences.";
+those keys and combine all observations for each criterion in a single string. Use plain sentences without embedded double quotes or code fences.";
 
 struct Assessment {
     fingerprint: String,
@@ -228,10 +228,9 @@ fn assessment(anvil: &Anvil, root: &Path, assignment: &Value) -> Result<Assessme
     let mut options = json!({"name":name,"revision":data["candidate"]["commit"],"fresh":true,
         "context":context,"write":[],"tools":tools});
     for key in ["model", "thinking", "context_window"] {
-        options[key] = review.get(key).unwrap_or(&role[key]).clone();
-    }
-    if options["model"].is_null() {
-        options["model"] = settings["allowed_models"][0].clone();
+        if let Some(value) = review.get(key) {
+            options[key] = value.clone();
+        }
     }
     let prompt = role["prompt"].as_str().context("Invalid reviewer prompt")?;
     let focus = review
@@ -239,7 +238,14 @@ fn assessment(anvil: &Anvil, root: &Path, assignment: &Value) -> Result<Assessme
         .map_or(Some(""), Value::as_str)
         .context("Invalid review focus")?;
     options["prompt"] = json!(format!("{prompt}\n{INSTRUCTIONS}\n{focus}").trim());
-    profiles::selections(&options, &mut role.clone(), &runtime::capabilities(root)?)?;
+    let mut selected = role.clone();
+    if selected["model"].is_null() {
+        selected["model"] = settings["allowed_models"][0].clone();
+    }
+    profiles::selections(&options, &mut selected, &runtime::capabilities(root)?)?;
+    for key in ["model", "thinking", "context_window"] {
+        options[key] = selected[key].clone();
+    }
 
     let mut criteria = json!({});
     let mut evidence = json!({});
