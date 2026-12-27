@@ -128,7 +128,7 @@ pub fn roles(root: &Path) -> Result<Value> {
     if folder.try_exists()? {
         for entry in fs::read_dir(private_dir(&folder)?)? {
             let path = entry?.path();
-            if !path.extension().is_some_and(|ext| ext == "json") {
+            if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
             let stem = path
