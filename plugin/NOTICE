@@ -1,0 +1,4 @@
+Codex Board adapts the named-worker RPC implementation, scoped file tools and
+tests from Codex Pi Coordination 0.5.0, copyright (c) 2026 Fakoli.
+Source: https://github.com/fakoli/agent-plugins/tree/29322e3c8b97c6f49fd61f628f757c19704ab444/plugins/codex-pi-coordination
+Used under the MIT license included with this distribution.
