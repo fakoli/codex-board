@@ -150,6 +150,31 @@ mod installation {
             fs::remove_file(extra)?;
         }
         assert_eq!(setup(&registry, "install")?, result);
+        // Stage older and newer fixture versions with the real Codex CLI.
+        // The in-place installer must validate the version it is replacing.
+        for version in ["0.0.9", "0.2.0"] {
+            for name in [".codex-plugin/plugin.json", "package.json"] {
+                let path = distribution.join("plugin").join(name);
+                let mut descriptor: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                descriptor["version"] = json!(version);
+                fs::write(path, serde_json::to_vec(&descriptor)?)?;
+            }
+            let replaced = run(command(&home, "codex").args([
+                "plugin",
+                "add",
+                "codex-board@codex-board",
+                "--json",
+            ]))?;
+            let previous = plugin.parent().unwrap().join(version);
+            assert_eq!(replaced["installedPath"], json!(previous));
+            let extra = previous.join("unmanaged");
+            fs::write(&extra, "preserve")?;
+            assert!(setup(&registry, "install").is_err());
+            assert_eq!(fs::read_to_string(&extra)?, "preserve");
+            fs::remove_file(extra)?;
+            assert_eq!(setup(&registry, "install")?, result);
+            assert!(!previous.exists());
+        }
         let mut files = snapshot(plugin)?;
         assert_eq!(files.len(), 9);
         for name in [

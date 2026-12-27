@@ -156,7 +156,23 @@ fn manage(root: &Path, installing: bool) -> Result<Value> {
     let plugin = cache.join(env!("CARGO_PKG_VERSION"));
     if cache.try_exists()? {
         ensure!(managed && registered, "Unmanaged Codex Board cache");
-        check_contents(&cache, &package_files(&plugin))?;
+        // Validate the registered distribution's version, which can differ
+        // from this binary during an upgrade or rollback.
+        let manifest = ".codex-plugin/plugin.json";
+        let installed = read_json(&source.join("plugin").join(manifest))?;
+        let version = installed["version"]
+            .as_str()
+            .context("Missing plugin version")?;
+        ensure!(
+            installed["name"] == NAME && Path::new(version).file_name() == Some(version.as_ref()),
+            "Unexpected plugin identity"
+        );
+        let previous = cache.join(version);
+        check_contents(&cache, &package_files(&previous))?;
+        ensure!(
+            read_json(&previous.join(manifest))? == installed,
+            "Installed and registered plugin versions differ"
+        );
     }
     ensure!(managed || !registered, "Unmanaged Codex Board marketplace");
     if !installing {
