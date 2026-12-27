@@ -1,4 +1,5 @@
 pub mod anvil;
+pub mod assignment;
 pub mod files;
 pub mod isolation;
 pub mod journal;
