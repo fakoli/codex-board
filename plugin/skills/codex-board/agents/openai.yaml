@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Board"
+  short_description: "Coordinate local Pi workers on approved Anvil plans"
+  default_prompt: "Use $codex-board to coordinate the owner-approved plans, keep the operator informed every 5 seconds, and preserve work on every delay."
