@@ -117,7 +117,28 @@ pub fn snapshot(directory: &Path) -> Result<Value> {
         state = json!({"status":"starting"});
     } else if !running && !terminal {
         state["status"] = json!("interrupted");
+        state["stage"] = json!("interrupted");
+        state["stage_started_at"] = Value::Null;
         state["error"] = json!("Controller exited without closing the session");
+    }
+    // A heartbeat may be old. Age live observations at read time and freeze
+    // completed sessions at their final update. Unknown timestamps stay null.
+    let observed = if running {
+        Some(seconds())
+    } else {
+        state["updated_at"].as_f64()
+    };
+    for (field, stamp) in [
+        ("elapsed_ms", "started_at"),
+        ("stage_elapsed_ms", "stage_started_at"),
+        ("heartbeat_age_ms", "heartbeat_at"),
+        ("activity_age_ms", "last_activity_at"),
+    ] {
+        state[field] = json!(
+            observed
+                .zip(state[stamp].as_f64())
+                .map(|(end, start)| ((end - start) * 1000.0).round() as u64)
+        );
     }
     profile
         .as_object_mut()
@@ -446,7 +467,28 @@ impl<'a> Controller<'a> {
                     Some("starting" | "busy" | "waiting" | "settling")
                 )
         );
-        self.state["updated_at"] = json!(seconds());
+        let stage = match self.state["status"]
+            .as_str()
+            .context("Missing worker phase")?
+        {
+            "busy" if self.model.is_some() => "model",
+            "busy" => "pi",
+            "waiting" => {
+                &self
+                    .question
+                    .as_ref()
+                    .context("Missing worker request")?
+                    .stage
+            }
+            "settling" => "handoff",
+            status => status,
+        };
+        let now = seconds();
+        if self.state["stage"] != stage {
+            self.state["stage"] = json!(stage);
+            self.state["stage_started_at"] = json!(now);
+        }
+        self.state["updated_at"] = json!(now);
         self.state["heartbeat_at"] = self.state["updated_at"].clone();
         atomic_json(&self.directory.join("status.json"), &self.state)?;
         self.heartbeat = Instant::now() + Duration::from_millis(PROGRESS_MS * 4 / 5);
@@ -859,7 +901,9 @@ impl<'a> Controller<'a> {
                     self.sample("first_output", first)?;
                 }
                 self.activity(kind);
-                if kind != "message_update" {
+                // Tool notifications can arrive in bursts. Their counters are
+                // included in the next request, phase change or heartbeat.
+                if response || kind == "turn_start" {
                     self.publish()?;
                 }
             }
