@@ -594,7 +594,7 @@ impl Trial {
         let extra = plan(
             "Second independent worker",
             requirement,
-            "refill.mjs",
+            "refill.mjs, alpha.mjs",
             "refill.mjs",
         );
         let alpha = alpha
@@ -690,11 +690,12 @@ impl Trial {
         );
         join["options"]["context"] = json!(["alpha.mjs", "beta.mjs", "refill.mjs"]);
         join["review"]["context"] = join["options"]["context"].clone();
+        self.call(&["worker", "define", "refill", "Implement the next sample."])?;
         let brief = f.root.join("brief.json");
         files::write_new(
             &brief,
             &json!({
-                "alpha:T001":first,"alpha:T002":entry("implementer","Write the single required export.",16),
+                "alpha:T001":first,"alpha:T002":entry("refill","Write only the required export in refill.mjs. Leave alpha.mjs unchanged.",16),
                 "beta:T001":second,"join:T001":join
             }),
         )?;
@@ -760,9 +761,12 @@ impl Trial {
             {
                 let activity = &item["activity"];
                 eprintln!(
-                    "{} {} activity={} age_ms={} delayed={}",
+                    "{} {} stage={} stage_ms={} heartbeat_age_ms={} activity={} age_ms={} delayed={}",
                     item["task_id"],
                     item["phase"],
+                    activity["stage"],
+                    activity["stage_elapsed_ms"],
+                    activity["heartbeat_age_ms"],
                     activity["last_activity"],
                     activity["activity_age_ms"],
                     activity["delayed"]
@@ -782,27 +786,31 @@ impl Trial {
 
     fn workflow(&self) -> Result<Value> {
         let brief = self.plans()?;
-        let select = |action| {
+        let select = |action, jobs| {
             self.call(&[
                 action,
                 "alpha",
                 "beta",
                 "join",
+                jobs,
                 "--brief",
                 brief.to_str().context("Invalid brief")?,
             ])
         };
         let f = &self.fixture;
         let unchanged = f.anvil(&["status"])?;
-        let preview = select("preview")?;
+        // A third slot and a distinct role leave only the file conflict as a blocker.
+        let preview = select("preview", "--jobs=3")?;
+        let conflict = json!(["conflict:alpha:T001"]);
         ensure!(
             preview["offers"]
                 .as_array()
                 .is_some_and(|rows| rows.len() == 2)
+                && task(&preview, REFILL)?["blockers"] == conflict
                 && unchanged["last_event_seq"] == f.anvil(&["status"])?["last_event_seq"],
             "Expected two read-only offers"
         );
-        let start = select("start")?;
+        let start = select("start", "--jobs=2")?;
         ensure!(
             start["dispatched"]
                 .as_array()
@@ -811,6 +819,17 @@ impl Trial {
         );
         self.call(&["pause"])?;
         let waiting = self.until(PEER, "waiting")?;
+        let report = self.call(&["diagnose", PEER])?;
+        ensure!(
+            report["stage"] == "ask_codex"
+                && report["notice"] == "waiting_for_answer"
+                && report["router"]["status"] == "disabled"
+                && report["activity_age_ms"].is_number()
+                && report["heartbeat_age_ms"].is_number()
+                && report.get("question").is_none()
+                && report.get("session_id").is_none(),
+            "Expected a private diagnosis of the deliberate wait"
+        );
         let question = waiting["questions"]
             .as_array()
             .context("Expected a question")?
@@ -832,6 +851,13 @@ impl Trial {
         ensure!(
             task(&first, FIRST)?["status"] == "claimed" && first["paused"] == true,
             "Disconnected worker submitted without review"
+        );
+        let blocked = task(&first, REFILL)?;
+        ensure!(
+            blocked["blockers"] == conflict
+                && blocked["attempt"].is_null()
+                && blocked["claim_id"].is_null(),
+            "Overlapping file was not reserved during the first assignment"
         );
         let bad = task(&first, FIRST)?;
         self.call(&["resume"])?;
@@ -1041,6 +1067,7 @@ impl Trial {
         files::write_new(
             &self.fixture.root.join("evidence.json"),
             &json!({"timing":measurements,"sessions":sessions,
+            "conflict":{"held":REFILL,"reserved_by":FIRST,"resumed_after_settlement":true},
             "cli_ms":samples,"cli_stages":*self.cli.borrow(),"verified":verified,"corrections":corrected,"active_workers":0,"active_claims":0}),
         )?;
         eprintln!("Board latency (ms) {measurements}");

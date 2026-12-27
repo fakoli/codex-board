@@ -93,6 +93,7 @@ jobs:
             grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$home/results"
           }
           required --lib files
+          required --lib diagnostics
           for suite in runtime workers anvil journal scheduler assignment verification board e2e public; do
             required --test "$suite"
           done

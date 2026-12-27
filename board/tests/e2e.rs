@@ -44,7 +44,7 @@ const EXCHANGE: &str = r#"
     }
     const next = (stage, tool, args) => { globalThis.stage = stage; return ask(tool, args); };
     const inbox = () => next("inbox", "board_inbox", {timeout:30});
-    const file = profile.writable_paths[0];
+    const file = profile.writable_paths.includes("refill.mjs") ? "refill.mjs" : profile.writable_paths[0];
     switch (globalThis.stage) {
       case "packet": {
         const {task_id} = JSON.parse(value);
@@ -178,7 +178,11 @@ fn prepare(cli: &Client<'_>) -> Result<PathBuf> {
         .split_once("## Tasks")
         .unwrap()
         .1
-        .replace("T001", "T002");
+        .replace("T001", "T002")
+        .replace(
+            "**Likely files:** refill.mjs",
+            "**Likely files:** refill.mjs, alpha.mjs",
+        );
     fixture.add_plan("alpha", &(plan("alpha") + &refill))?;
     fixture.add_plan("beta", &plan("beta"))?;
     // Approve this synthetic downstream plan early so the board must still
@@ -256,15 +260,23 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         let brief = format!("--brief={}", prepare(&cli)?.display());
         let anvil = Anvil::new(&fixture.repo)?;
         let base = fixture.head()?;
-        let select = |command| cli.run(&[command, "alpha", "beta", "join", "--jobs=2", &brief]);
-        assert_eq!(select("preview")?["offers"].as_array().unwrap().len(), 2);
+        let select = |command, jobs| cli.run(&[command, "alpha", "beta", "join", jobs, &brief]);
+        // Even a spare slot cannot admit a second writer to alpha.mjs.
+        let preview = select("preview", "--jobs=3")?;
+        assert_eq!(preview["offers"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            task(&preview, "alpha:T002")["blockers"],
+            json!(["conflict:alpha:T001"])
+        );
         assert_eq!(anvil.status()?["active_claim_count"], 0);
-        let start = select("start")?;
+        let start = select("start", "--jobs=2")?;
         cli.wait_for("alpha:T001", "working")?;
         let waiting = cli.wait_for("beta:T001", "waiting")?;
         assert_eq!(task(&waiting, "alpha:T001")["owner"], "implementer");
         assert_eq!(task(&waiting, "beta:T001")["owner"], "tester");
-        assert!(task(&waiting, "alpha:T002")["attempt"].is_null());
+        let blocked = task(&waiting, "alpha:T002");
+        assert!(blocked["attempt"].is_null() && blocked["claim_id"].is_null());
+        assert_eq!(blocked["blockers"], json!(["conflict:alpha:T001"]));
         assert_eq!(anvil.status()?["active_claim_count"], 2);
         cli.run(&["pause"])?;
         let reconnect = cli.run(&["status"])?;
