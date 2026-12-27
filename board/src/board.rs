@@ -767,6 +767,13 @@ impl Board {
 
     pub fn status(&self) -> Result<Value> {
         let anvil = anvil_with_identity(&self.run)?;
+        // A worker publishes completion after Anvil confirms it. Read in the
+        // reverse order so a new completion cannot precede an old claim.
+        let mut attempts = BTreeMap::new();
+        for task in self.run.attempts.keys() {
+            let lock = self.try_writer(task)?;
+            attempts.insert(task.as_str(), (self.record(task)?, lock.is_none()));
+        }
         let view = scheduler::schedule(
             &anvil,
             &self.run.plans,
@@ -792,9 +799,7 @@ impl Board {
             let mut row = json!({"task_id":key,"owner":task["holder"],"status":task["status"],
                 "claim_id":task["active_claim_id"],"phase":task["status"],"next_step":task["next_step"],
                 "blockers":task["blockers"],"integrated":false});
-            if self.run.attempts.contains_key(key) {
-                let record = self.record(key)?;
-                let working = self.try_writer(key)?.is_none();
+            if let Some((record, working)) = attempts.remove(key) {
                 let phase = text(&record, "phase")?;
                 let activity = self.activity(&record)?;
                 for field in ["name", "attempt", "phase", "model", "session_id", "error"] {
@@ -816,6 +821,7 @@ impl Board {
                             .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
                             .is_none_or(|expiry| expiry <= chrono::Utc::now()))
                     && anvil.current(&record["lease"]).is_err();
+                let unconfirmed = phase == "done" && task["status"] != "done";
                 row["next_step"] = json!(if !lost
                     && !working
                     && (Self::unaccepted_phase(&record).is_some()
@@ -823,6 +829,7 @@ impl Board {
                 {
                     "resume"
                 } else if lost
+                    || unconfirmed
                     || (!working
                         && matches!(
                             phase,
