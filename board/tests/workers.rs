@@ -328,6 +328,18 @@ fn same_name_start_race_and_cancellation() -> Result<()> {
 }
 
 #[test]
+fn concurrent_snapshot_does_not_make_idle_worker_running() -> Result<()> {
+    let (_temp, root, project) = fixture()?;
+    let directory = profiles::directory(&root, &project, "reviewer")?;
+    let owner = files::private_lock(&directory.join("owner"))?;
+    owner.lock_shared()?;
+    let state = workers::snapshot(&directory)?;
+    assert_eq!(state["status"], "new");
+    assert_eq!(state["running"], false);
+    Ok(())
+}
+
+#[test]
 fn retained_reuse_explicit_close_and_idle_expiry() -> Result<()> {
     let (_temp, root, project) = fixture()?;
     let directory = profiles::directory(&root, &project, "reviewer")?;

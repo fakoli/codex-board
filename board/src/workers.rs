@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     env,
-    fs::{self, File, Permissions},
+    fs::{self, Permissions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::unix::{
         fs::PermissionsExt,
@@ -75,8 +75,8 @@ fn refuse(client: UnixStream, error: &str) {
     respond(client, &json!({"error":error}));
 }
 
-fn claim(owner: &File) -> Result<bool> {
-    match owner.try_lock() {
+fn acquired(lock: std::result::Result<(), fs::TryLockError>) -> Result<bool> {
+    match lock {
         Ok(()) => Ok(true),
         Err(fs::TryLockError::WouldBlock) => Ok(false),
         Err(fs::TryLockError::Error(error)) => Err(error.into()),
@@ -102,7 +102,7 @@ pub fn snapshot(directory: &Path) -> Result<Value> {
     admission.lock_shared()?;
     let mut profile = binding(directory)?;
     let owner = private_lock(&directory.join("owner"))?;
-    let running = !claim(&owner)?;
+    let running = !acquired(owner.try_lock_shared())?;
     let status = directory.join("status.json");
     let mut state = if status.try_exists()? {
         read_json(&status)?
@@ -139,7 +139,7 @@ fn connect(directory: &Path, command: &mut Value, executable: &Path) -> Result<U
     command["scope"] = profile["scope"].clone();
     let start = command["action"] == "run";
     let owner = private_lock(&directory.join("owner"))?;
-    let mut free = claim(&owner)?;
+    let mut free = acquired(owner.try_lock())?;
     let status = directory.join("status.json");
     if !free
         && start
@@ -987,7 +987,10 @@ pub fn serve(args: &[String]) -> Result<()> {
     ensure!(directory.is_dir(), "Missing worker directory");
     files::private_dir(directory)?;
     let owner = private_lock(&directory.join("owner"))?;
-    ensure!(claim(&owner)?, "Worker already has a live owner");
+    ensure!(
+        acquired(owner.try_lock())?,
+        "Worker already has a live owner"
+    );
     let profile = binding(directory)?;
     ensure!(
         profile["scope"] == scope.as_str(),
