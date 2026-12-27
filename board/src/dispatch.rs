@@ -242,6 +242,7 @@ pub fn launch(board: &Board, record: &mut Value, stage: &str) -> Result<()> {
     let ticket = files::id();
     record["phase"] = json!(stage);
     record["ticket"] = json!(ticket);
+    record["phase_started_at_ms"] = json!(files::now_ms());
     board.save_record(record)?;
     let mut child = files::clean_command(env::current_exe()?)
         .arg("__phase")

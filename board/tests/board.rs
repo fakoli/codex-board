@@ -577,6 +577,14 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_eq!(invoke(&["resume"])?["dispatched"][0]["attempt"], attempt);
         assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
         let state = until("waiting")?;
+        assert_eq!(state["tasks"][0]["activity"]["stage"], "ask_codex");
+        let update = invoke(&["wait", "--timeout", "0"])?;
+        assert_eq!(update["active"][0]["activity"]["stage"], "ask_codex");
+        let detail = invoke(&["diagnose", task, "--anvil"])?;
+        assert_eq!(detail["notice"], "waiting_for_answer");
+        assert_eq!(detail["router"]["status"], "unavailable");
+        assert!(detail["elapsed_ms"].is_number() && detail["stage_elapsed_ms"].is_number());
+        assert!(detail.get("question").is_none() && detail.get("session_id").is_none());
         let question = state["questions"][0]["id"]
             .as_str()
             .context("Missing question")?;

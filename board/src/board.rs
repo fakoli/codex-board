@@ -326,7 +326,7 @@ impl Board {
         }
         Ok(pending)
     }
-    fn activity(&self, record: &Value) -> Result<Value> {
+    fn worker_state(&self, record: &Value) -> Result<Value> {
         let Some(tree) = record["lease"]["worktree_path"].as_str() else {
             return Ok(Value::Null);
         };
@@ -343,14 +343,61 @@ impl Board {
             return Ok(Value::Null);
         }
         let snapshot = workers::snapshot(&directory)?;
-        if record["phase"] != "verifying" && snapshot["scope"] != record["scope"] {
+        if record["phase"] == "verifying" {
+            // Never display an earlier review as the current one during startup.
+            if snapshot["commit"] != record["candidate"]["commit"] || snapshot["running"] != true {
+                return Ok(Value::Null);
+            }
+        } else if snapshot["scope"] != record["scope"] {
             return Ok(Value::Null);
         }
-        let mut activity = json!({"name":key});
+        Ok(snapshot)
+    }
+
+    pub fn observation(&self, task: &str) -> Result<(String, Value)> {
+        let record = self.record(task)?;
+        let phase = text(&record, "phase")?.to_owned();
+        let mut state = match phase.as_str() {
+            "working" | "waiting" | "verifying" => self.worker_state(&record)?,
+            "submitting" | "offered" | "claimed" => Value::Null,
+            _ if record["receipt"]["session_id"].is_string() => record["receipt"].clone(),
+            _ => record.clone(),
+        };
+        if state.is_null() {
+            state = Self::phase_progress(&record);
+        } else if state["status"].is_null() {
+            state["stage"] = json!(phase);
+            state["running"] = json!(false);
+        }
+        Ok((phase, state))
+    }
+
+    fn phase_progress(record: &Value) -> Value {
+        let stage = match record["phase"].as_str() {
+            Some("submitting") => "submit_checks",
+            Some("offered" | "claimed") => "claim",
+            _ => "starting",
+        };
+        json!({"stage":stage,"stage_elapsed_ms":record["phase_started_at_ms"].as_u64()
+            .map(|start| files::now_ms().saturating_sub(start))})
+    }
+
+    fn activity(&self, record: &Value) -> Result<Value> {
+        let snapshot = self.worker_state(record)?;
+        if snapshot.is_null() || (record["phase"] == "submitting" && snapshot["running"] != true) {
+            return Ok(Self::phase_progress(record));
+        }
+        let mut activity = json!({"name":snapshot["name"]});
         for key in [
             "status",
             "running",
             "heartbeat_at",
+            "stage",
+            "stage_elapsed_ms",
+            "elapsed_ms",
+            "heartbeat_age_ms",
+            "model_turns",
+            "http_responses",
             "last_activity_at",
             "last_activity",
             "activity_age_ms",
