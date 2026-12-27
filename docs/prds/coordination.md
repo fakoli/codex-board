@@ -32,11 +32,11 @@ As a project owner, I want to preview two plans without changing either. As a co
 
 ## Success Metrics & KPIs
 
-In every acceptance run, require zero out-of-scope claims, zero duplicate deliveries after replay, and assignment of independent ready work on the first eligible scheduling pass. A blocked task must never delay a ready sibling on a free slot.
+In every acceptance run, require zero out-of-scope claims, zero duplicate deliveries after replay, and assignment of independent ready work on the first eligible scheduling pass. A blocked task must never delay a ready sibling on a free slot. Measure the 95th percentile of local Board reply latency against a 100 ms target. Include launch through durable acknowledgment for the installed CLI and measure the warm Pi tool path separately. Flag each miss immediately with its affected stage. Preserve active work. The CLI population starts at process launch and ends at the durable acknowledgment. The warm path starts when a nonwaiting Pi tool requests a Board operation and ends when the controller writes the reply. Exclude model generation, Pi cold start, deliberate waiting and test or check execution from both populations. Time and report those excluded stages separately.
 
 ## Architecture & Technical Constraints
 
-Check the Anvil State-RS CLI 0.1.0 contract before preview or claim. Require structured status, PRD, list, show, claim, packet, release, check-only and submit capabilities. Reject incompatible contracts before mutation. Anvil alone owns eligibility, lease generation, conflicts, worktree custody, checks and completion. Keep a private local journal outside the checkout for coordination only. Restrict access to its owner and preserve historical records on upgrade. Refuse unknown formats before writing. Bind events to project, run, PRD revision, qualified task and attempt. Derive the sender and authorized recipients from the worker binding. Keep read positions distinct from durable messages. Never interpret message text as permission to take a claim, change scope or accept work.
+Use Rust for the native board, journal and adapter. Check the Anvil State-RS CLI 0.1.0 contract before preview or claim. Require structured status, PRD, list, show, claim, packet, release, check-only and submit capabilities. Reject incompatible contracts before mutation. Anvil alone owns eligibility, lease generation, conflicts, worktree custody, checks and completion. Keep a private local journal outside the checkout for coordination only. Restrict access to its owner and preserve historical records on upgrade. Refuse unknown formats before writing. Bind events to project, run, PRD revision, qualified task and attempt. Derive the sender and authorized recipients from the worker binding. Keep read positions distinct from durable messages. Never interpret message text as permission to take a claim, change scope or accept work.
 
 ## Edge Cases & Failure Modes
 
@@ -72,48 +72,48 @@ Pilot the scheduler with synthetic projects before enabling writers. Watch held 
 
 ## Tasks
 
-### T001: Bind the board to an existing Anvil project
+### T004: Drive qualified claims through Anvil State-RS
 **Feature:** F001
 **Requirements:** R001
-**Likely files:** plugin/scripts/anvil.py, tests/test_anvil.py
+**Likely files:** board/src/anvil.rs, board/tests/anvil.rs, board/tests/common/mod.rs, board/src/lib.rs
 
-Map State-RS project, revision, packet, claim, progress, check-only, release and submit operations to bounded requests. Keep all mutations separate from inspection.
+Call the supported CLI and revalidate claims, checks, custody and the exact submitted revision.
 
 **Acceptance criteria:**
 
-- A real disposable project demonstrates read-only discovery and scoped claim ownership. Incompatible clients and missing, unapproved, stale, unplanned or unknown selections fail without mutation.
+- A real disposable project demonstrates read-only discovery and scoped ownership. Missing capabilities, unapproved plans and stale submissions are rejected. Confirm that ignored files stay out of both planned and final checks.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_anvil.py` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test anvil` (covers 1)
 
-### T002: Persist conversations and coordinator custody
+### T005: Persist addressed conversations and reply timings
 **Feature:** F003
 **Requirements:** R003
-**Likely files:** plugin/scripts/journal.py, tests/test_journal.py
+**Likely files:** board/src/journal.rs, board/src/timing.rs, board/tests/journal.rs
 
-Keep ordered, addressed posts, requests and matching replies under a private run identity. Track the coordinator, outstanding work and durable recovery position.
+Keep ordered messages and unread positions in private local storage. Measure monotonic reply times and identify slow stages.
 
 **Acceptance criteria:**
 
-- Reopen, duplicate delivery, competing coordinators, cross-project reads, a late reply and a dropped connection preserve the intended audience and exactly one logical effect.
+- Reconnect, retries, duplicate posts, cross-project reads, late replies and competing coordinators preserve custody and a single delivery. Measure CLI and warm automatic replies separately, exclude model, intentional wait, Pi startup and check durations, and flag individual breaches with the affected stage.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_journal.py` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test journal` (covers 1)
 
-### T003: Schedule across plans without a wave barrier
+### T006: Schedule ready tasks across approved plans
 **Feature:** F002
 **Requirements:** R002
-**Dependencies:** T001, T002
-**Likely files:** plugin/scripts/scheduler.py, tests/test_scheduler.py
+**Dependencies:** T004, T005
+**Likely files:** board/src/scheduler.rs, board/tests/scheduler.rs, board/src/lib.rs
 
-Use qualified identities, current approvals, task dependencies, PRD prerequisites, conflict groups, file sets, occupied slots and Git ancestry to propose independent assignments.
+Use a fresh snapshot, bounded slots, plan rotation, qualified IDs, conflicts and prerequisite ancestry.
 
 **Acceptance criteria:**
 
-- A deterministic timeline covers duplicate short IDs, bounded concurrency, claim races, overlapping targets, stale bases and immediate refill while a slow worker is still busy.
+- A deterministic timeline covers repeated short IDs, claim races, file overlaps, stale bases and immediate refill. Reject unselected tasks and missing prerequisite commits.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_scheduler.py` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test scheduler` (covers 1)

@@ -1,0 +1,121 @@
+name: Native checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Offline suites on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            machine: x86_64
+            target: x86_64-unknown-linux-gnu
+            sha256: 369b2b6995b9db1bdfcccab9429e9cd27564b0a1e583937afef2d3ef28abb30e
+          - runner: macos-15
+            machine: arm64
+            target: aarch64-apple-darwin
+            sha256: 4e1448445e87abd48dc1bb3e054ac4d730359792713e4dd28abd613630e6513b
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install Linux isolation
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          /usr/bin/bwrap --version
+          /usr/bin/bwrap \
+            --new-session --die-with-parent \
+            --unshare-pid --unshare-ipc --unshare-uts --unshare-net \
+            --ro-bind /usr /usr \
+            --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+            --dev /dev --proc /proc --tmpfs /tmp \
+            /usr/bin/true
+
+      - name: Fetch pinned tools and locked dependencies
+        env:
+          ARCHIVE: anvil-rs-0.1.0-${{ matrix.target }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -eu
+          test "$(uname -m)" = "${{ matrix.machine }}"
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools/bin"
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/fakoli/anvil-state-rs/releases/download/v0.1.0/$ARCHIVE.tar.gz" \
+            -o "$tools/anvil.tar.gz"
+          printf '%s  %s\n' "$SHA256" "$tools/anvil.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$tools/anvil.tar.gz" -C "$tools/bin" --strip-components=1 "$ARCHIVE/anvil-rs"
+          npm install --prefix "$tools" --no-save --ignore-scripts --no-fund --no-audit \
+            --no-package-lock @openai/codex@0.180.0
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+          CARGO_HOME="$RUNNER_TEMP/cargo" cargo fetch --locked --manifest-path board/Cargo.toml
+
+      - name: Run required suites without account state or live inference
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/fixture"
+          mkdir -m 700 "$home" "$home/tmp" "$home/anvil" "$home/codex"
+          offline() {
+            env -i PATH="$PATH" HOME="$home" TMPDIR="$home/tmp" LANG=en_US.UTF-8 \
+              CARGO_HOME="$RUNNER_TEMP/cargo" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_NET_OFFLINE=true \
+              ANVIL_RS_HOME="$home/anvil" ANVIL_WEB_AUTO_ENROLL=0 CODEX_HOME="$home/codex" \
+              GIT_TERMINAL_PROMPT=0 "$@"
+          }
+          offline git config --global user.name 'Board Fixture'
+          offline git config --global user.email 'fixture@example.invalid'
+          test "$(offline anvil-rs --version)" = 'anvil-rs 0.1.0'
+          test "$(offline codex --version)" = 'codex-cli 0.180.0'
+          offline node -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
+          rust_tests() {
+            offline cargo test --offline --locked --manifest-path board/Cargo.toml "$@"
+          }
+
+          # Compile and enumerate the manual trial. Every live test must be ignored.
+          rust_tests --test live -- --list > "$home/live"
+          rust_tests --test live -- --ignored --list > "$home/ignored"
+          grep -Eq ': test$' "$home/live"
+          cmp "$home/live" "$home/ignored"
+
+          # Discovery alone would pass after deleting a required suite.
+          required() {
+            rust_tests "$@" | tee "$home/results"
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$home/results"
+          }
+          required --lib files
+          required --lib diagnostics
+          for suite in runtime workers anvil journal scheduler assignment verification board e2e public; do
+            required --test "$suite"
+          done
+          rust_tests
+
+          for suite in tests/worker.test.mjs docs/guide.test.mjs .agents/plugins/manifest.test.mjs; do
+            test -s "$suite"
+            offline node --test --test-reporter=tap "$suite" | tee "$home/results"
+            # Node counts an empty test file itself as a passing subtest.
+            if grep -Fxq "# Subtest: $suite" "$home/results"; then
+              echo "No named tests in $suite" >&2
+              exit 1
+            fi
+            grep -Eq '^# pass [1-9][0-9]*$' "$home/results"
+            grep -q '^# skipped 0$' "$home/results"
+            grep -q '^# todo 0$' "$home/results"
+          done
+          offline node --test

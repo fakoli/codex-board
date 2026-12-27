@@ -42,7 +42,7 @@ For each release candidate, require all deterministic acceptance scenarios to pa
 
 ## Architecture & Technical Constraints
 
-Only the claim-bound controller may issue a final submission. Match the project, PRD revision, task, attempt, claim generation, frozen base, commit and tree, checks and verification scope. Enforce tool permissions outside prompts. Treat messages, source and test output as data. Keep test processes separate from the user's home, credentials and active checkout. Maintain compatibility with existing worker profiles without mutating another installation. Record concise private evidence and publish only synthetic examples. Hold a release until both platform suites, native isolation probes and fresh opt-in live trials have passed on the same candidate. A missing or skipped trial leaves the release unqualified.
+Package a Rust binary and the Pi tool extension without a Python runtime dependency. Run optional JavaScript probes in disposable offline copies with operator consent. Only the claim-bound controller may issue a final submission. Match the project, PRD revision, task, attempt, claim generation, frozen base, commit and tree, checks and verification scope. Enforce tool permissions outside prompts. Treat messages, source and test output as data. Keep test processes separate from the user's home, credentials and active checkout. Maintain compatibility with existing worker profiles without mutating another installation. Record concise private evidence and publish only synthetic examples. Hold a release until both platform suites, native isolation probes and fresh opt-in live trials have passed on the same candidate. A missing or skipped trial leaves the release unqualified. Include a reproducible installed reply benchmark with p50, p95, maximum, sample count and misses. Exercise the 100 ms p95 target and five-second progress interval on each platform. For each platform use at least 50 replies per population. Measure installed CLI launch through durable acknowledgment separately from automatic nonwaiting Pi tool request through controller reply. Exclude model time, Pi startup, deliberate waits and test or check execution from both populations and report each excluded stage separately. Use nearest-rank percentiles. Include all eligible samples, including the first invocation. Flag individual delays immediately with their stage and keep processing.
 
 ## Edge Cases & Failure Modes
 
@@ -76,65 +76,96 @@ Pilot in throwaway Git repositories. Record selected, running, blocked, verifyin
 
 ## Tasks
 
-### T001: Connect named worker controllers to the board
+### T005: Connect scoped authors and peer tools in Rust
 **Feature:** F001
 **Requirements:** R001
-**Likely files:** plugin/scripts/assignment.py, tests/test_assignment.py
+**Likely files:** board/src/assignment.rs, board/tests/assignment.rs, board/src/lib.rs
 
-Bind the selected worker, scoped Anvil tools, authorized checkout and private messages to one assignment. Preserve work on failure or coordinator disconnect.
+Bind a selected worker, scoped tools, exact worktree and private board to an assignment. Preserve the work on failure.
 
 **Acceptance criteria:**
 
-- A worker claims exactly its offer, reads the packet, reports progress and check results, and stages a frozen candidate. A peer can answer without the coordinator relaying text. On a check failure, report the error and leave the task unfinished.
+- An author claims exactly its offer, reads the packet, exchanges a peer reply directly, reports check failures and freezes only the checked candidate. Reject edits made after the last check.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_assignment.py` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test assignment` (covers 1)
 
-### T002: Verify a frozen candidate in a fresh context
+### T006: Verify each candidate in a fresh Pi conversation
 **Feature:** F002
 **Requirements:** R002, R003
-**Likely files:** plugin/scripts/verification.py, tests/test_verification.py
+**Likely files:** board/src/verification.rs, board/tests/verification.rs
 
-Select the profile and mandatory context, create a disposable verifier workspace and enforce the submission gate. Preserve the frozen candidate during all extra tests.
+Select a profile, give the verifier a curated brief, enforce read-only context and run approved probes in a disposable copy.
 
 **Acceptance criteria:**
 
-- Extra tests run in isolation. The initial context excludes the author transcript, peer discussion and prior verdicts. The verifier cannot edit the candidate or submit. Missing criteria, altered inputs, failed checks, author verdicts and outdated attempts cannot pass.
+- Missing evidence, stale or author-issued verdicts, altered inputs and failed checks cannot pass. The verifier has neither author chat nor write or submission rights to the candidate.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_verification.py` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test verification` (covers 1)
 
-### T003: Drive the workflow from the installed Codex plugin
+### T007: Define the Codex skill and distribution boundary
 **Feature:** F003
 **Requirements:** R004
-**Dependencies:** T001, T002
-**Likely files:** plugin/scripts/board.py, plugin/bin/codex-board, plugin/skills/codex-board/SKILL.md, plugin/.codex-plugin/plugin.json, .agents/plugins/marketplace.json, tests/test_board.py
+**Likely files:** plugin/skills/codex-board/SKILL.md, plugin/skills/codex-board/agents/openai.yaml, plugin/.codex-plugin/plugin.json, .agents/plugins/marketplace.json, .agents/plugins/manifest.test.mjs
 
-Limit installation to the dedicated plugin directory. Offer setup, diagnostics, preview, active dispatch, questions, status, pause, resume and close. Provide an explicit review and owner boundary for planning, verification and integration. Dispatch only while attached to Codex.
+Ship one coordinating skill with the dedicated plugin manifest and a local marketplace entry.
 
 **Acceptance criteria:**
 
-- A clean client discovers one skill. Installation is repeatable and removable. Git history, credentials, journals and development files stay outside the installed package. Reject a second dispatcher and an invalid selection. A restart recovers messages and only a verified claim can complete.
+- The manifests identify one installable plugin and reject invalid package paths. The skill explains operator control of approvals and integration, independent verification, latency and recovery.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests -p test_board.py` (covers 1)
+- `node --test .agents/plugins/manifest.test.mjs` (covers 1)
 
-### T004: Rehearse and document the public release
+### T008: Ship one Codex plugin and active coordinator
 **Feature:** F003
 **Requirements:** R004
-**Dependencies:** T003
-**Likely files:** README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, docs/testing.md, docs/operations.md, tests/test_e2e.py, tests/run.py, tests/live.py, tests/test_public.py, .github/workflows/checks.yml
+**Dependencies:** T005, T006, T007
+**Likely files:** board/src/board.rs, board/src/cli.rs, board/src/dispatch.rs, board/src/install.rs, board/src/main.rs, board/tests/board.rs, board/src/lib.rs
 
-Give readers a flat getting started path, test expectations, limitations and recovery instructions. Automate the Python and Node suites together in one offline check and provide an opt-in live exercise with synthetic inputs. Verify the release contents and history before publication.
+Build the install, diagnostics, preview, dispatch, status, messages, latency, retry, recovery and close commands. Keep approvals and integration with the owner.
 
 **Acceptance criteria:**
 
-- Follow the public guide in clean Linux and macOS clients. Confirm process isolation on each using actual local Pi sessions. Rehearse dependencies, overlapping files, parallel plans, interrupted dispatch, failed verification, correction, completion and cleanup. Report offline and live evidence separately. Default CI runs both suites and fails if either suite is missing or broken. It needs no model or credentials.
+- Two clean clients discover exactly one skill. Reinstall and removal preserve other state. Reject duplicate dispatch and invalid selection. Recover messages and require an independent pass before submission.
 
 **Verification:**
 
-- `python3 -m unittest discover -s tests` (covers 1)
-- `node --test tests/worker.test.mjs` (covers 1)
+- `cargo test --locked --manifest-path board/Cargo.toml --test board` (covers 1)
+
+### T009: Document and rehearse the native release
+**Feature:** F003
+**Requirements:** R004
+**Dependencies:** T008
+**Likely files:** README.md, docs/changelog.md, docs/contributing.md, docs/security.md, docs/testing.md, docs/operations.md, docs/guide.test.mjs
+
+Publish a short install path, private data boundaries, operating guide and release evidence protocol. Include rollback and removal.
+
+**Acceptance criteria:**
+
+- Guides cover both platforms, offline and opt-in live testing, accurate exposure and trust boundaries, latency targets, recovery and control of integration.
+
+**Verification:**
+
+- `node --test docs/guide.test.mjs` (covers 1)
+
+### T010: Qualify the native installation on Linux and macOS
+**Feature:** F003
+**Requirements:** R004
+**Dependencies:** T009
+**Likely files:** board/tests/e2e.rs, board/tests/live.rs, board/tests/public.rs, .github/workflows/checks.yml
+
+Run Rust and Pi extension suites together with no accounts. Validate live work through an explicit opt-in exercise on disposable repositories.
+
+**Acceptance criteria:**
+
+- Same candidate passes clean installation and native isolation on both systems. On both systems, measure live default five-minute idle closure and fresh conversation on role reuse. Keep active work and pending questions alive. Require five-second progress and the two defined Board-only p95 populations at or below 100 ms each. Report p50, p95, maximum, count and misses per population, flag each delay immediately by stage, retain work and report excluded stages separately. Rehearse multiple plans, overlapping tasks, peer messages, disconnect, refusal, independent correction, integration and cleanup. CI must fail on missing or failed suites.
+
+**Verification:**
+
+- `cargo test --locked --manifest-path board/Cargo.toml` (covers 1)
+- `node --test` (covers 1)

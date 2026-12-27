@@ -1,36 +1,87 @@
 # Codex Board
 
-Coordinate a team of local Pi workers from one Codex conversation. Anvil State-RS owns the approved plan, isolated claims and completion evidence. Codex Board handles assignments, peer messages, recovery and independent verification.
+Ask Codex to coordinate local Pi workers across approved Anvil plans.
+Workers can ask each other questions, leave updates for you and pick up ready
+tasks as slots open. A fresh verifier checks each change before submission.
+You decide which plans to run and when to integrate the results.
 
-This branch contains the release plan. The implementation and installation instructions are still in development.
+## Getting started
 
-## Release plan
+Your first goal is a **preview**. You’ll see which tasks could run together,
+what each worker could change and which checks would run. A preview takes no
+claims.
 
-| PRD | Result |
-| --- | --- |
-| [Local workers](docs/prds/workers.md) | Named local Pi sessions on Linux and macOS with explicit context, model and tool settings. |
-| [Coordination](docs/prds/coordination.md) | A private task board with direct messages and scheduling across approved plans. |
-| [Verified delivery](docs/prds/delivery.md) | One installable plugin with an independent verification gate and repeatable acceptance tests. |
+**Before you install**, have Git, a C compiler, Rust 1.89+ with Cargo,
+Node.js 22+, Codex CLI 0.180.0, Pi 1.10.0 and Anvil State-RS
+(`anvil-rs` 0.1.0) on your path. Linux needs working Bubblewrap at
+`/usr/bin/bwrap`. macOS needs `/usr/bin/sandbox-exec`. You’ll also need a
+trusted local model in Pi and a Git project with approved, planned Anvil work.
 
-The first two plans can proceed together. Delivery depends on both.
+**Install** one local plugin from the root of the Codex Board source checkout.
 
-```mermaid
-flowchart LR
-    A[Scoped local workers] --> C[Live assignments]
-    B[Anvil tasks and claims] --> C
-    A --> D[Independent verifier]
-    B --> D
-    C --> E[Codex plugin]
-    D --> E
-    E --> F[Clean installation and recovery tests]
+```sh
+cargo run --locked --release --manifest-path board/Cargo.toml -- install
 ```
 
-## Acceptance exercise
+Look for `"installed":true` and the absolute `binary` path. The installer leaves
+your `PATH` alone. For this version’s default install, set `board` in your shell.
 
-Use disposable Git repositories. Select two approved plans with a repeated task number and one dependent plan. Leave a fourth unselected. Keep a slow task running. Complete a faster sibling and check that a newly free worker starts unrelated ready work immediately. Verify that two edits of the same file never run together.
+```sh
+board="${CODEX_HOME:-$HOME/.codex}/plugins/cache/codex-board/codex-board/0.1.0/bin/codex-board"
+```
 
-Have workers exchange a direct question. Disconnect Codex, allow active work to finish and reopen the board from a clean session. Check that the reply survives once, outstanding work retains its owner and new assignments waited for the coordinator.
+**Choose one provider.** Review [what Pi can send](docs/security.md) first.
+`--trust-local` confirms you checked the local route. Pi still
+has network access. Verify the route with whoever runs the model.
 
-Give an independent verifier an incomplete candidate. Require a correction, reject the outdated verdict and verify the new revision before submitting. Confirm that the dependent plan waits for both prerequisite changes to be available in its checkout. Record private evidence separately from the public guide.
+For Anvil, replace the example origin with your router’s scheme, host and
+optional port. Use an alias from `~/.pi/agent/models.json`. If you use another
+local server, follow [loopback setup](docs/security.md#loopback-setup) instead,
+then continue with the same checks below.
 
-[MIT license](LICENSE)
+```sh
+"$board" init --trust-local --anvil-origin https://router.example.invalid \
+  --allow-model anvil/llm.primary --dry-run
+```
+
+Check for `"configured":false`, the intended alias, context window and thinking
+levels. If you see `Missing configured model`, match the provider and model ID
+in the Pi catalog. Use `--models-file PATH` for a different catalog.
+
+**Save and check.** Repeat your chosen command without `--dry-run` and look for
+`"configured":true`. Only add `--allow-node-tests` if you authorize
+[disposable verifier tests](docs/security.md#who-can-read-and-write).
+
+```sh
+"$board" doctor
+```
+
+Check the reported platform under `isolation`, the Anvil version and the model.
+This checks local setup without sending a model request.
+
+**Preview your project.** Open a fresh Codex session at the root of the Git
+project that owns the plans. Select **Codex Board** and ask it to list the
+plans with `anvil-rs prd list`. For example, `PRD-api` and `PRD-client` become
+`api` and `client` in Board. Substitute your own plan names.
+
+> Check for an existing run first. If there’s none, preview api and client with
+> two workers. Show the proposed files, permissions, checks and blockers.
+> Stop before taking a claim.
+
+You should see qualified task IDs such as `api:T001` or a reason work is
+blocked. If no plans appear, check the project root and the plan status in
+Anvil. Board cannot create or approve plans. When you’re ready, tell Codex
+which plans to start.
+
+See the [operator guide](docs/operations.md) to reuse a worker, resume a run
+or remove the plugin. For a slow task, ask Codex to
+[diagnose the delay](docs/operations.md#diagnose-a-slow-worker) or run
+`"$board" diagnose api:T001` with your own task ID.
+
+## Project
+
+- [Testing and release evidence](docs/testing.md)
+- [Trust and private data](docs/security.md)
+- [Contributing](docs/contributing.md)
+- [Changes](docs/changelog.md)
+- [MIT license](LICENSE) and [attribution](plugin/NOTICE)
