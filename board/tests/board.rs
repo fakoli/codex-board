@@ -484,17 +484,19 @@ const RECONNECT: &str = r#"
 #[test]
 fn independent_clients_recover_without_automatic_submission() -> Result<()> {
     use codex_board::files::write_new;
-    use std::{thread, time::Instant};
+    use std::{fs, os::unix::fs::PermissionsExt, thread, time::Instant};
     common::fixture(|fixture| {
         let root = fixture.root.join("registry");
         pi::configure(&root, RECONNECT, false)?;
-        let invoke = |args: &[&str]| -> Result<Value> {
+        let path = std::env::var_os("PATH").context("PATH")?;
+        let invoke_with = |args: &[&str], path: &std::ffi::OsStr| -> Result<Value> {
             let result = run_bounded(
                 clean_command(env!("CARGO_BIN_EXE_codex-board"))
                     .arg("--root")
                     .arg(&root)
                     .arg("--project")
                     .arg(&fixture.repo)
+                    .env("PATH", path)
                     .args(args),
                 None,
                 Duration::from_secs(30),
@@ -507,6 +509,7 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             );
             Ok(serde_json::from_slice(&result.stdout)?)
         };
+        let invoke = |args: &[&str]| invoke_with(args, &path);
         let status = || invoke(&["status"]);
         let until = |expected: &str| -> Result<Value> {
             let start = Instant::now();
@@ -677,15 +680,69 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_ne!(row["session_id"], row["verifier"]);
         assert_eq!(row["verdict"], "pass");
         assert_eq!(row["status"], "claimed");
-        let mut accepted = codex_board::files::read_json(&record_path)?;
-        // A child that already consumed its ticket may have submitted.
-        accepted["phase"] = json!("submitting");
-        assert_eq!(accepted.get("ticket"), Some(&Value::Null));
-        codex_board::files::atomic_json(&record_path, &accepted)?;
-        assert_eq!(status()?["tasks"][0]["next_step"], "reconcile");
-        assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
-        interrupted_launch("submitting")?;
-        let done = until("done")?;
+        // Pause a single status reader after Anvil has listed the claim.
+        // Submit through the ordinary clients while that reply is in flight.
+        let done = thread::scope(|scope| -> Result<Value> {
+            let gate = tempfile::tempdir_in(&fixture.root)?;
+            let bin = gate.path();
+            std::os::unix::fs::symlink(codex_board::anvil::require_cli()?, bin.join("real"))?;
+            let selector = bin.join("anvil-rs");
+            fs::write(
+                &selector,
+                r#"#!/bin/sh
+set -eu
+dir=${0%/*}
+case " $* " in
+    *" list --prd demo "*)
+        "$dir/real" "$@" > "$dir/list"
+        : > "$dir/ready"
+        while [ -f "$dir/ready" ]; do sleep 0.02; done
+        exec cat "$dir/list" ;;
+    *) exec "$dir/real" "$@" ;;
+esac
+"#,
+            )?;
+            fs::set_permissions(&selector, fs::Permissions::from_mode(0o700))?;
+            let gated_path = std::env::join_paths(
+                std::iter::once(bin.to_owned()).chain(std::env::split_paths(&path)),
+            )?;
+            let reader = scope.spawn(move || invoke_with(&["status"], &gated_path));
+            let ready = bin.join("ready");
+            let start = Instant::now();
+            while !ready.try_exists()? {
+                ensure!(
+                    !reader.is_finished() && start.elapsed() < Duration::from_secs(15),
+                    "Status did not capture the Anvil list"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+
+            let mut accepted = codex_board::files::read_json(&record_path)?;
+            // Local completion alone cannot authorize integration.
+            let mut inconsistent = accepted.clone();
+            inconsistent["phase"] = json!("done");
+            codex_board::files::atomic_json(&record_path, &inconsistent)?;
+            let snapshot = status()?;
+            let row = &snapshot["tasks"][0];
+            assert_eq!(row["status"], "claimed");
+            assert_eq!(row["phase"], "reconcile");
+            assert_eq!(row["next_step"], "reconcile");
+            assert_eq!(row["integrated"], false);
+            // A child that already consumed its ticket may have submitted.
+            accepted["phase"] = json!("submitting");
+            assert_eq!(accepted.get("ticket"), Some(&Value::Null));
+            codex_board::files::atomic_json(&record_path, &accepted)?;
+            assert_eq!(status()?["tasks"][0]["next_step"], "reconcile");
+            assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
+            interrupted_launch("submitting")?;
+            let done = until("done")?;
+            fs::remove_file(ready)?;
+            let before = reader.join().expect("status reader panicked")?;
+            assert_eq!(before["tasks"][0]["phase"], "verified");
+            assert_eq!(before["tasks"][0]["status"], "claimed");
+            assert_eq!(before["tasks"][0]["next_step"], "resume");
+            Ok(done)
+        })?;
         assert_eq!(done["tasks"][0]["status"], "done");
         assert_eq!(done["tasks"][0]["integrated"], false);
         assert_eq!(done["timing"]["handler_ms"]["post"]["count"], 3);
