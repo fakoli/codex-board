@@ -1,0 +1,20 @@
+# Local credentials, worker state, evidence and generated files
+.env
+.env.*
+*.pem
+*.key
+.anvil/
+.anvil-rs/
+.pi/
+.codex/
+.codex-board/
+*.sqlite*
+*.jsonl
+*.log
+*.anvil*.json
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+dist/
+build/
