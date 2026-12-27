@@ -503,6 +503,14 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             }
         };
         assert!(status()?["run_id"].is_null());
+        for path in ["registry", "elsewhere/../registry"] {
+            let denied = clean_command(env!("CARGO_BIN_EXE_codex-board"))
+                .current_dir(&fixture.repo)
+                .args(["--root", path, "worker", "list"])
+                .output()?;
+            assert!(!denied.status.success());
+            assert!(!fixture.repo.join("registry").exists());
+        }
         assert!(invoke(&["doctor"])?["models"]["fixture/fixture"].is_object());
         assert!(invoke(&["preview", "demo", "demo"]).is_err());
         assert!(invoke(&["start", "demo", "--jobs", "0"]).is_err());
@@ -557,12 +565,14 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         pending["attempt"] = json!(attempt);
         pending["run_id"] = json!(run_id);
         pending["phase"] = json!("offered");
-        write_new(
-            &directory.join(format!("attempts/{attempt}.json")),
-            &pending,
-        )?;
+        let record_path = directory.join(format!("attempts/{attempt}.json"));
+        write_new(&record_path, &pending)?;
         run["attempts"][task] = json!(attempt);
         codex_board::files::atomic_json(&metadata, &run)?;
+        assert_eq!(status()?["tasks"][0]["next_step"], "resume");
+        // A persisted launch ticket without a live writer is still resumable.
+        pending["ticket"] = json!(codex_board::files::id());
+        codex_board::files::atomic_json(&record_path, &pending)?;
         assert_eq!(status()?["tasks"][0]["next_step"], "resume");
         assert_eq!(invoke(&["resume"])?["dispatched"][0]["attempt"], attempt);
         assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
@@ -611,13 +621,37 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         invoke(&["ack", &seq])?;
         assert_eq!(invoke(&["messages"])?["events"], json!([]));
         assert_eq!(invoke(&["wait", "--timeout", "0"])?["events"], json!([]));
-        invoke(&["resume"])?;
+        let interrupted_launch = |stage: &str| -> Result<()> {
+            let mut record = codex_board::files::read_json(&record_path)?;
+            record["phase"] = json!(stage);
+            record["ticket"] = json!(codex_board::files::id());
+            codex_board::files::atomic_json(&record_path, &record)?;
+            // A live child may be accepting the ticket. Leave it alone.
+            let writer = codex_board::files::private_lock(&record_path.with_extension("lock"))?;
+            writer.lock()?;
+            assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
+            assert_eq!(codex_board::files::read_json(&record_path)?, record);
+            drop(writer);
+            assert_eq!(status()?["tasks"][0]["next_step"], "resume");
+            let next = invoke(&["resume"])?;
+            assert_eq!(next["dispatched"].as_array().unwrap().len(), 1);
+            assert_eq!(next["dispatched"][0]["phase"], stage);
+            Ok(())
+        };
+        interrupted_launch("verifying")?;
         let verified = until("verified")?;
         let row = &verified["tasks"][0];
         assert_ne!(row["session_id"], row["verifier"]);
         assert_eq!(row["verdict"], "pass");
         assert_eq!(row["status"], "claimed");
-        invoke(&["resume"])?;
+        let mut accepted = codex_board::files::read_json(&record_path)?;
+        // A child that already consumed its ticket may have submitted.
+        accepted["phase"] = json!("submitting");
+        assert_eq!(accepted.get("ticket"), Some(&Value::Null));
+        codex_board::files::atomic_json(&record_path, &accepted)?;
+        assert_eq!(status()?["tasks"][0]["next_step"], "reconcile");
+        assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
+        interrupted_launch("submitting")?;
         let done = until("done")?;
         assert_eq!(done["tasks"][0]["status"], "done");
         assert_eq!(done["tasks"][0]["integrated"], false);
