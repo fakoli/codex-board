@@ -163,13 +163,15 @@ fn start(
         "Expected the exact offer and a fresh attempt"
     );
     let head = if let Some(lease) = assignment.get("lease") {
-        let claim = &anvil.current(lease)?["active_claim"];
+        let current = anvil.current(lease)?;
+        let claim = &current["active_claim"];
         ensure!(
             claim["holder"] == name
                 && claim["task_id"] == task
                 && claim["session_id"] != attempt
                 && text(assignment, "feedback").is_ok()
                 && offer["conflict_files"] == claim["conflict_files"]
+                && offer["conflict_files"] == current["conflict_files"]
                 && offer["base"] == lease["base_sha"]
                 && ["revision", "source_sha256", "task_revision", "checks"]
                     .iter()
@@ -204,6 +206,7 @@ fn start(
     let tree = fs::canonicalize(text(lease, "worktree_path")?)?;
     ensure!(
         files::git(&tree, &["rev-parse", "HEAD"])? == head
+            && scheduler::contains(&tree, &head, text(lease, "base_sha")?)
             && files::git(&tree, &["status", "--porcelain"])?.is_empty(),
         "Expected the exact clean assignment branch"
     );
