@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             machine: x86_64
             target: x86_64-unknown-linux-gnu
             sha256: 369b2b6995b9db1bdfcccab9429e9cd27564b0a1e583937afef2d3ef28abb30e
@@ -40,6 +40,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
           /usr/bin/bwrap --version
+          /usr/bin/bwrap \
+            --new-session --die-with-parent \
+            --unshare-pid --unshare-ipc --unshare-uts --unshare-net \
+            --ro-bind /usr /usr \
+            --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+            --dev /dev --proc /proc --tmpfs /tmp \
+            /usr/bin/true
 
       - name: Fetch pinned tools and locked dependencies
         env:
