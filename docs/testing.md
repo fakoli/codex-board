@@ -19,7 +19,9 @@ Use synthetic fixtures and temporary homes without accounts or inference.
 Check the Rust controller, Pi extension, manifests and guides. Require the
 native isolation probes to allow scoped work and reject access outside it.
 Verify two fresh Codex clients discover exactly one enabled Board skill.
-Reinstall and remove it without changing unrelated plugins or private records.
+Exercise reinstall, upgrade and rollback from synthetic version fixtures.
+Confirm that unknown files block replacement and removal. Preserve unrelated
+plugins and private records.
 Reject every stale, altered or author-issued verdict.
 
 ## Opt-in live trial
@@ -65,7 +67,7 @@ private receipts with the candidate revision.
 | Receipt | Evidence |
 | --- | --- |
 | `installed.json` | Platform, version and binary digest |
-| `evidence.json` | Distinct Pi sessions, model transport, decision counts and reply measurements |
+| `evidence.json` | Distinct Pi sessions, model transport, file conflict, decisions and reply measurements |
 | `registry/live-idle.json` | Idle closure, pending question, fresh sessions and heartbeat gaps |
 
 For Anvil, match each recorded request ID to the local router's successful
@@ -83,8 +85,10 @@ after recovery. Keep assisted results separate.
 Require fresh installed evidence for every item on each platform.
 
 - Run two named workers across two approved plans. Leave an unselected plan
-  untouched. Prevent overlapping edits. Refill a free slot before a slower
-  unrelated assignment ends. Hold dependencies until their code is present.
+  untouched. In `evidence.json`, verify that `conflict` identifies the held
+  task and its file owner. Even with a spare slot the overlapping task must
+  stay unclaimed. Refill the released slot before an unrelated assignment
+  ends. Hold dependencies until their code is present.
 - Deliver a peer question and answer once. Disconnect and resume in another
   Codex session. Preserve unanswered questions, work and ownership.
 - Give a fresh verifier an incomplete change. Require an author correction,
@@ -110,5 +114,11 @@ with its stage. Keep the work running. Show model time, Pi startup, deliberate
 waits, tests and checks separately and exclude them from both measurements.
 Require progress at least every five seconds during work. Distinguish a
 heartbeat from the last real activity.
+
+To check [diagnostics](operations.md#diagnose-a-slow-worker) in a disposable
+run, inspect a pending question, an active request and a completed worker.
+Check that a wait has its own stage. The default report must leave router
+diagnostics disabled. Where authorized, compare `--anvil` with the matching
+local request. Missing counts must stay unknown.
 
 Store receipts privately. Share only [synthetic summaries](security.md).

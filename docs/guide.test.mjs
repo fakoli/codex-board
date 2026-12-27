@@ -46,7 +46,8 @@ test("the installer, private controls and recovery commands are documented", () 
   requireText(docs["docs/operations.md"], [
     "status", "pause", "resume", "retry", "reverify", "close", "uninstall", "rollback",
     "worker bind", "worker run --more", "worker history", "--idle-seconds",
-    "timing.warm", "timing.handler_ms",
+    "timing.warm", "timing.handler_ms", "diagnose api:T001 --anvil",
+    "diagnose implementer", "activity_age_ms", "heartbeat_age_ms", "admission_wait_ms",
   ]);
   const manifest = JSON.parse(readFileSync(path.join(root, "plugin/.codex-plugin/plugin.json"), "utf8"));
   assert.ok(docs["README.md"].includes(`/plugins/cache/codex-board/codex-board/${manifest.version}/bin/codex-board`));
@@ -60,7 +61,7 @@ test("the installer, private controls and recovery commands are documented", () 
   assert.equal(task.review.profile, "reviewer");
   requireText(docs["docs/security.md"], [
     "network access", "owner-only", "Anvil state", "Git objects", "--allow-node-tests",
-    "review.node", "metadata", "retain evidence", "synthetic",
+    "review.node", "metadata", "retain evidence", "synthetic", "--anvil", "private session ID",
   ]);
 });
 
@@ -71,7 +72,7 @@ test("offline checks and opt-in release trials stay distinct", () => {
     "CODEX_BOARD_LIVE=1 CODEX_BOARD_LIVE_CONFIG=/absolute/private/trial.json " +
       "cargo test --release --locked --manifest-path board/Cargo.toml --test live -- --ignored --nocapture",
     "Linux", "macOS", "unqualified", "five-minute idle", "five seconds",
-    "installed.json", "evidence.json", "registry/live-idle.json", "Never upload",
+    "installed.json", "evidence.json", "registry/live-idle.json", "Never upload", "conflict",
     "50 replies per population", "nearest-rank", "p50", "100 ms p95", "maximum", "misses", "stage",
   ]);
   const trial = example("docs/testing.md");
