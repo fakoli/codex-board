@@ -282,6 +282,19 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
         .unwrap_err();
         assert!(error.to_string().contains("feedback"), "{error:#}");
         corrected["feedback"] = json!("Print one instead");
+        for (field, value) in [
+            ("conflict_files", json!(["unrelated.mjs"])),
+            ("base", json!("a".repeat(40))),
+        ] {
+            let mut tampered = corrected.clone();
+            tampered["offer"][field] = value;
+            let error = author(&anvil, &journal, &registry, &mut tampered, |_| {
+                panic!("launched retry author")
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("Retry requires"), "{error:#}");
+            assert_eq!(tampered["lease"], first["lease"]);
+        }
         author(&anvil, &journal, &registry, &mut corrected, |_| Ok(()))?;
         assert_eq!(corrected["lease"], first["lease"]);
         assert_ne!(corrected["session_id"], first["session_id"]);

@@ -168,8 +168,13 @@ fn start(
             claim["holder"] == name
                 && claim["task_id"] == task
                 && claim["session_id"] != attempt
-                && text(assignment, "feedback").is_ok(),
-            "Retry requires feedback and the original active claim"
+                && text(assignment, "feedback").is_ok()
+                && offer["conflict_files"] == claim["conflict_files"]
+                && offer["base"] == lease["base_sha"]
+                && ["revision", "source_sha256", "task_revision", "checks"]
+                    .iter()
+                    .all(|key| offer[*key] == lease[*key]),
+            "Retry requires feedback, the original active claim and approved offer"
         );
         text(assignment, "previous_head")?.to_owned()
     } else {

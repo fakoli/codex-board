@@ -8,6 +8,7 @@ mod rpc;
 pub mod runtime;
 pub mod scheduler;
 pub mod timing;
+pub mod verification;
 pub mod workers;
 
 pub fn run() -> anyhow::Result<()> {
