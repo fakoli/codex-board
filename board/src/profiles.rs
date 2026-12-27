@@ -152,6 +152,8 @@ pub fn selections(args: &Value, profile: &mut Value, catalog: &Value) -> Result<
         profile.is_object() && args.is_object(),
         "Expected a worker profile and settings"
     );
+    let grants = profile["tools"].clone();
+    let using_preset = PRESETS.iter().any(|preset| profile["name"] == preset.0);
     for key in [
         "thinking",
         "context_window",
@@ -180,6 +182,21 @@ pub fn selections(args: &Value, profile: &mut Value, catalog: &Value) -> Result<
         .as_str()
         .context("Select an approved model")?;
     let limits = &catalog[model];
+    // Fit built-in defaults to a smaller or non-reasoning local model. Never
+    // downgrade an explicit choice or a saved custom profile.
+    if using_preset {
+        if args["thinking"].is_null() && limits["thinking"] == json!(["off"]) {
+            profile["thinking"] = json!("off");
+        }
+        if args["context_window"].is_null()
+            && let (Some(window), Some(max)) = (
+                profile["context_window"].as_u64(),
+                limits["context_window"].as_u64(),
+            )
+        {
+            profile["context_window"] = json!(window.min(max));
+        }
+    }
     ensure!(
         limits["thinking"]
             .as_array()
@@ -206,7 +223,15 @@ pub fn selections(args: &Value, profile: &mut Value, catalog: &Value) -> Result<
         Value::String(text) => json!(text.split(',').collect::<Vec<_>>()),
         tools => tools.clone(),
     };
-    profile["tools"] = json!(checked_tools(&tools, kind)?);
+    let requested = checked_tools(&tools, kind)?;
+    if !grants.is_null() {
+        let allowed = checked_tools(&grants, kind)?;
+        ensure!(
+            requested.iter().all(|tool| allowed.contains(tool)),
+            "Requested tools exceed the named role's grants"
+        );
+    }
+    profile["tools"] = json!(requested);
     Ok(())
 }
 
@@ -231,10 +256,10 @@ pub fn define(root: &Path, args: &Value) -> Result<Value> {
         .find(|preset| preset.1 == kind)
         .context("Unknown worker kind")?;
     let mut profile = profiles[preset.0].clone();
-    profile["name"] = json!(name);
     profile["role"] = args["role"].clone();
     profile["model"] = settings(root)?["allowed_models"][0].clone();
     selections(args, &mut profile, &capabilities(root)?)?;
+    profile["name"] = json!(name);
     let folder = private_dir(&root.join("roles"))?;
     write_new(&folder.join(format!("{name}.json")), &profile)?;
     Ok(profile)
