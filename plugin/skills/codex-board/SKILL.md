@@ -75,6 +75,13 @@ Enable disposable Node probes only with explicit operator permission, both
   disconnect, inspect `status` and `messages`, reconcile claims and live writers,
   then `resume`. No scheduler advances phases while Codex is away. Never release
   an uncertain claim. Use `close` only after settlement. Retain private evidence.
+- For a slow task, run `"$board" diagnose api:T001`. For a direct worker, use
+  `"$board" diagnose NAME`. Add `--anvil` only for an authorized local router
+  lookup. Shorten polling to `wait --timeout 2` during diagnosis. Report stage,
+  elapsed time, last activity, heartbeat age, admission wait and available token
+  counts. Label estimates and unknowns. Keep identifiers and prompts private.
+  Answer pending questions, allow running tests to finish and narrow the next
+  brief for long model responses. Missing telemetry alone cannot prove a stall.
 
 Report the **100 ms p95** target separately for installed CLI launch through
 durable acknowledgment and automatic Pi tool requests through controller reply.
