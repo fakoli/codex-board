@@ -36,9 +36,11 @@ In every acceptance run, require zero out-of-scope claims, zero duplicate delive
 
 ## Architecture & Technical Constraints
 
-Use the installed CLI's structured responses. Anvil alone owns eligibility, lease generation, conflicts, worktree custody, checks and completion. Keep a private local journal outside the checkout for coordination only. Restrict access to its owner and preserve historical records on upgrade. Refuse unknown formats before writing. Bind events to project, run, PRD revision, qualified task and attempt. Derive the sender and authorized recipients from the worker binding. Keep read positions distinct from durable messages. Never interpret message text as permission to take a claim, change scope or accept work.
+Check the Anvil State-RS CLI 0.1.0 contract before preview or claim. Require structured status, PRD, list, show, claim, packet, release, check-only and submit capabilities. Reject incompatible contracts before mutation. Anvil alone owns eligibility, lease generation, conflicts, worktree custody, checks and completion. Keep a private local journal outside the checkout for coordination only. Restrict access to its owner and preserve historical records on upgrade. Refuse unknown formats before writing. Bind events to project, run, PRD revision, qualified task and attempt. Derive the sender and authorized recipients from the worker binding. Keep read positions distinct from durable messages. Never interpret message text as permission to take a claim, change scope or accept work.
 
 ## Edge Cases & Failure Modes
+
+After submission the owner or an authorized delivery process integrates changes outside the board. Resume dispatch once the actual claim base contains the verified prerequisite commits. Check Git ancestry before editing and recheck the claimed checkout. If a squash or rewrite obscures ancestry, hold the task for explicit reconciliation. In the disposable exercise, the test driver integrates the verified branches into its own default branch.
 
 If a claim loses a race, refresh and try other eligible work. On an expired claim with a possible live writer, preserve the work and report the conflict. Reject a stale reply to a reassigned task. Escalate unanswered peer questions without endlessly waking idle sessions. Treat a missing dependency tip as a blocker even if its task is done.
 
@@ -73,13 +75,13 @@ Pilot the scheduler with synthetic projects before enabling writers. Watch held 
 ### T001: Bind the board to an existing Anvil project
 **Feature:** F001
 **Requirements:** R001
-**Likely files:** scripts/anvil.py, tests/test_anvil.py
+**Likely files:** plugin/scripts/anvil.py, tests/test_anvil.py
 
 Map State-RS project, revision, packet, claim, progress, check-only, release and submit operations to bounded requests. Keep all mutations separate from inspection.
 
 **Acceptance criteria:**
 
-- A real disposable project demonstrates read-only discovery and scoped claim ownership. Missing, unapproved and unknown selections fail without mutation.
+- A real disposable project demonstrates read-only discovery and scoped claim ownership. Incompatible clients and missing, unapproved, stale, unplanned or unknown selections fail without mutation.
 
 **Verification:**
 
@@ -88,7 +90,7 @@ Map State-RS project, revision, packet, claim, progress, check-only, release and
 ### T002: Persist conversations and coordinator custody
 **Feature:** F003
 **Requirements:** R003
-**Likely files:** scripts/journal.py, tests/test_journal.py
+**Likely files:** plugin/scripts/journal.py, tests/test_journal.py
 
 Keep ordered, addressed posts, requests and matching replies under a private run identity. Track the coordinator, outstanding work and durable recovery position.
 
@@ -104,7 +106,7 @@ Keep ordered, addressed posts, requests and matching replies under a private run
 **Feature:** F002
 **Requirements:** R002
 **Dependencies:** T001, T002
-**Likely files:** scripts/scheduler.py, tests/test_scheduler.py
+**Likely files:** plugin/scripts/scheduler.py, tests/test_scheduler.py
 
 Use qualified identities, current approvals, task dependencies, PRD prerequisites, conflict groups, file sets, occupied slots and Git ancestry to propose independent assignments.
 

@@ -26,7 +26,7 @@ As a developer, I want a local worker that can edit the files named in a work pa
 
 ## Requirements
 
-- R001: Let the operator validate native Pi RPC on Linux with Git, Python, Bubblewrap and a standalone Pi executable. Pin the selected Pi model, supported thinking level and context window. Accept a trusted Anvil provider or an explicitly configured local OpenAI-compatible provider on loopback. Refuse unsupported hosts, ambiguous settings, changed endpoints and model mismatches before accepting work.
+- R001: Let the operator validate native Pi RPC on Linux and macOS. Require Git, Python and a supported Pi executable. Use Bubblewrap on Linux and native sandbox policies on macOS. Verify file boundaries on each platform before dispatch. Pin the selected Pi model, supported thinking level and context window. Accept a trusted Anvil provider or an explicitly configured local OpenAI-compatible provider on loopback. Refuse unsupported hosts, ambiguous settings, changed endpoints and model mismatches before accepting work.
 - R002: Retain reusable role instructions and private per-project bindings. Supply the task with exact input revisions, context files and writable paths. Permit only the selected tools. Keep verification sessions fresh and keep source read-only for review. Never grant an arbitrary shell, unrestricted MCP access or a user's home directory to workers.
 - R003: Run multiple named sessions concurrently. Support progress, direct questions and replies, targeted messages, steering, cancellation and recovery after a client exits. Close workers after a completed assignment unless follow-up is expected. After five idle minutes by default, close a retained session. Reopen the role with a fresh conversation. Active work and unanswered questions are outside the idle timer.
 
@@ -36,7 +36,7 @@ On each release, require zero model substitutions, zero cross-project file trans
 
 ## Architecture & Technical Constraints
 
-Reuse the existing MIT-licensed named-worker implementation with attribution. Package the needed runtime with this product. Use only approved provider settings and local key-file references where required. Never inherit ambient API credentials or use a paid endpoint. Check actual runtime metadata at startup and handoff. A configured model name alone cannot prove the identity of a server behind an alias.
+Reuse the existing MIT-licensed named-worker implementation with attribution. Package the needed runtime and its license in the plugin directory. Use only approved provider settings and local key-file references where required. Never inherit ambient API credentials or use a paid endpoint. Check actual runtime metadata at startup and handoff. For Anvil, the operator must explicitly trust a local-only route over HTTPS or loopback and provide an owner-only key file. Other providers must use an explicit loopback URL with an optional owner-only key file. Reject ambient keys, known billed providers, external model URLs in generic mode, unapproved aliases and unexpected endpoint changes. The operator controls upstream billing and routing. A client cannot prove either from an alias alone.
 
 Limit access to owner-private controls and task-scoped files. Keep the new registry independent of previous installations. No automatic migration. Preserve the last handoff when a new client reconnects. Provide machine-readable state without placing sensitive message bodies in the global roster.
 
@@ -57,7 +57,7 @@ Fail clearly on a missing isolation dependency or unavailable model. Refuse unsa
 
 ## Rollout, Observability & Rollback
 
-Pilot with a disposable registry. Inspect lifecycle transitions, effective settings and tool outcomes. If isolation or model identity fails, disable dispatch and restore the previous package. Leave existing worker registries and client configuration intact.
+Pilot with a disposable registry on each supported platform. Inspect lifecycle transitions, effective settings and tool outcomes. If isolation or model identity fails, disable dispatch and restore the previous package. Leave existing worker registries and client configuration intact.
 
 ## Features
 
@@ -72,13 +72,13 @@ Pilot with a disposable registry. Inspect lifecycle transitions, effective setti
 ### T001: Package local Pi configuration and file scoping
 **Feature:** F001
 **Requirements:** R001, R002
-**Likely files:** scripts/coordinate.py, scripts/worker_profiles.py, scripts/worker_runtime.py, extensions/coordination.js, package.json, NOTICE, tests/test_runtime.py
+**Likely files:** plugin/scripts/coordinate.py, plugin/scripts/worker_profiles.py, plugin/scripts/worker_runtime.py, plugin/scripts/isolation.py, plugin/extensions/coordination.js, plugin/package.json, plugin/NOTICE, plugin/LICENSE, tests/test_runtime.py
 
 Port the minimum shared helpers, local runtime, role definitions and scoped Git staging. Preserve notices and use synthetic fixture settings.
 
 **Acceptance criteria:**
 
-- Explicit provider selection, missing prerequisites, unsupported options, changed settings, ambiguous models, exact source selection and refused paths are covered offline. The product does not read another plugin's files at runtime.
+- Explicit provider selection, missing prerequisites, unsupported options, changed settings, ambiguous models, explicit local-only consent, rejection of generic remote endpoints, exact source selection and refused paths are covered offline. A native test on each OS allows a staged file, denies an unrelated read and write and refuses to start without isolation. The product does not read another plugin's files at runtime.
 
 **Verification:**
 
@@ -88,7 +88,7 @@ Port the minimum shared helpers, local runtime, role definitions and scoped Git 
 **Feature:** F001
 **Requirements:** R001, R002
 **Dependencies:** T001
-**Likely files:** extensions/worker.mjs, tests/worker.test.mjs
+**Likely files:** plugin/extensions/worker.mjs, tests/worker.test.mjs
 
 Add a single bounded request and response path for assignment context, messages, checks and evidence. Keep tools absent when the profile does not permit them.
 
@@ -104,7 +104,7 @@ Add a single bounded request and response path for assignment context, messages,
 **Feature:** F002
 **Requirements:** R003
 **Dependencies:** T001
-**Likely files:** scripts/worker_rpc.py, scripts/workers.py, tests/test_workers.py
+**Likely files:** plugin/scripts/worker_rpc.py, plugin/scripts/workers.py, tests/test_workers.py
 
 Adapt the named worker lifecycle and provide structured RPC events to the board without waiting for the entire batch.
 

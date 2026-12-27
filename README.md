@@ -8,7 +8,7 @@ This branch contains the release plan. The implementation and installation instr
 
 | PRD | Result |
 | --- | --- |
-| [Local workers](docs/prds/workers.md) | Named local Pi sessions with explicit context, model and tool settings. |
+| [Local workers](docs/prds/workers.md) | Named local Pi sessions on Linux and macOS with explicit context, model and tool settings. |
 | [Coordination](docs/prds/coordination.md) | A private task board with direct messages and scheduling across approved plans. |
 | [Verified delivery](docs/prds/delivery.md) | One installable plugin with an independent verification gate and repeatable acceptance tests. |
 
@@ -17,7 +17,7 @@ The first two plans can proceed together. Delivery depends on both.
 ```mermaid
 flowchart LR
     A[Scoped local workers] --> C[Live assignments]
-    B[Anvil tasks and conversations] --> C
+    B[Anvil tasks and claims] --> C
     A --> D[Independent verifier]
     B --> D
     C --> E[Codex plugin]
