@@ -1,0 +1,114 @@
+# Test a release candidate
+
+Use the same committed revision on Linux and macOS. Record its commit and
+tool versions privately. Require the [platform prerequisites](../README.md#getting-started)
+on each host. A missing, skipped or failed suite leaves the release unqualified.
+
+## Offline checks
+
+From the source root with locked dependencies already cached, run both suites.
+Node skips the hidden marketplace directory during automatic test discovery.
+
+```sh
+cargo test --offline --locked --manifest-path board/Cargo.toml
+node --test
+node --test .agents/plugins/manifest.test.mjs
+```
+
+Use synthetic fixtures and temporary homes without accounts or inference.
+Check the Rust controller, Pi extension, manifests and guides. Require the
+native isolation probes to allow scoped work and reject access outside it.
+Verify two fresh Codex clients discover exactly one enabled Board skill.
+Reinstall and remove it without changing unrelated plugins or private records.
+Reject every stale, altered or author-issued verdict.
+
+## Opt-in live trial
+
+Run only with explicit permission for local inference and disposable Node
+probes. Use disposable Git projects, a separate Codex home and a private test
+registry. Keep all real work and personal accounts outside the trial.
+
+Create a mode `0600` JSON file outside the checkout. Replace the example paths
+and origin with approved local values. Use file references for credentials.
+Never put a key in this file or pass one through the environment.
+
+```json
+{
+  "trust_local": true,
+  "allow_node_tests": true,
+  "allow_model": ["anvil/llm.primary"],
+  "anvil_origin": "https://router.example.invalid",
+  "models_file": "/absolute/private/models.json"
+}
+```
+
+For an explicitly selected loopback provider, omit `anvil_origin` and set its
+`provider/model` in `allow_model`. Optional `pi` is an absolute executable path.
+Allow more than five minutes for the real idle timeout and remaining work.
+
+```sh
+CODEX_BOARD_LIVE=1 CODEX_BOARD_LIVE_CONFIG=/absolute/private/trial.json \
+  cargo test --release --locked --manifest-path board/Cargo.toml --test live -- --ignored --nocapture
+```
+
+The trial creates a private directory and prints its location. It runs a
+new Codex home, Anvil state and Git repository there. The test driver acts
+as owner **only in this disposable project**. It approves synthetic PRDs,
+uses `--force` to plan a dependent fixture in advance, and integrates checked
+commits into the fixture's default branch. The installed Board never approves
+PRDs or merges branches.
+
+A successful trial removes its scratch project after closing the workers,
+checking for open claims and uninstalling the test plugin. Keep the three
+private receipts with the candidate revision.
+
+| Receipt | Evidence |
+| --- | --- |
+| `installed.json` | Platform, version and binary digest |
+| `evidence.json` | Distinct Pi sessions, model transport, decision counts and reply measurements |
+| `registry/live-idle.json` | Idle closure, pending question, fresh sessions and heartbeat gaps |
+
+For Anvil, match each recorded request ID to the local router's successful
+request for that session and intended tier. For another provider, check the
+local server's request log against the trial. A model name alone cannot
+establish where it ran. Never upload the receipts.
+
+On failure, keep the printed directory private. Its `scratch` directory
+contains the isolated `home`, `client`, `state`, `project` and `registry`.
+Use those paths for HOME, CODEX_HOME, ANVIL_RS_HOME, `--project` and `--root`
+respectively when [reconciling the run](operations.md#follow-and-recover-a-run).
+Resolve outstanding questions and claims. Start a new qualification run
+after recovery. Keep assisted results separate.
+
+Require fresh installed evidence for every item on each platform.
+
+- Run two named workers across two approved plans. Leave an unselected plan
+  untouched. Prevent overlapping edits. Refill a free slot before a slower
+  unrelated assignment ends. Hold dependencies until their code is present.
+- Deliver a peer question and answer once. Disconnect and resume in another
+  Codex session. Preserve unanswered questions, work and ownership.
+- Give a fresh verifier an incomplete change. Require an author correction,
+  reject the earlier verdict and verify the new candidate independently.
+  Confirm one submission and recheck completion in Anvil.
+- Observe the default five-minute idle closure and a fresh conversation on role
+  reuse. Keep active work and pending questions alive. Finish with no test
+  workers or claims left active. Preserve interrupted work for reconciliation.
+
+## Measure reply latency
+
+The live trial includes two measurements. Collect at least **50 replies per
+population** on each platform, including the first eligible invocation.
+
+| Population | Start and stop |
+| --- | --- |
+| Installed CLI | Launch of `post`, `reply` or `ack` through receipt of the durable JSON acknowledgment. |
+| Warm Pi tool | Nonwaiting `board_post`, `board_inbox` or `anvil_packet` request through the controller's reply. |
+
+Use nearest-rank percentiles. Report count, p50, p95, maximum and misses for each
+population. Both must meet **100 ms p95**. Flag each reply above 100 ms immediately
+with its stage. Keep the work running. Show model time, Pi startup, deliberate
+waits, tests and checks separately and exclude them from both measurements.
+Require progress at least every five seconds during work. Distinguish a
+heartbeat from the last real activity.
+
+Store receipts privately. Share only [synthetic summaries](security.md).

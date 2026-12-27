@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const guides = [
+  "README.md", "docs/changelog.md", "docs/contributing.md",
+  "docs/security.md", "docs/testing.md", "docs/operations.md",
+];
+const docs = Object.fromEntries(guides.map(file => [
+  file, readFileSync(path.join(root, file), "utf8"),
+]));
+
+function requireText(text, phrases) {
+  const normalized = text.replace(/\\\r?\n/g, " ").replace(/\s+/g, " ");
+  for (const phrase of phrases) {
+    assert.ok(normalized.includes(phrase), `Missing guidance for ${phrase}`);
+  }
+}
+
+function example(file) {
+  const block = docs[file].match(/^```json\n([\s\S]+?)\n```/m);
+  assert.ok(block, `Missing JSON example in ${file}`);
+  return JSON.parse(block[1]);
+}
+
+test("all guides use local links and portable commands", () => {
+  for (const [name, text] of Object.entries(docs)) {
+    assert.match(text, /^# \S/);
+    assert.doesNotMatch(text, /\.py\b|--allow-python-tests|\b[A-Z_]*API_KEY\s*=/);
+    for (const [, link] of text.matchAll(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+      if (link.startsWith("https://")) continue;
+      const target = realpathSync(path.resolve(root, path.dirname(name), link));
+      assert.ok(target.startsWith(root + path.sep), `${name} links outside the repository`);
+    }
+  }
+});
+
+test("the installer, private controls and recovery commands are documented", () => {
+  requireText(docs["README.md"], [
+    "cargo run --locked --release --manifest-path board/Cargo.toml -- install",
+    "Linux", "macOS", "--trust-local", "--dry-run", "doctor",
+  ]);
+  requireText(docs["docs/operations.md"], [
+    "status", "pause", "resume", "retry", "reverify", "close", "uninstall", "rollback",
+    "worker bind", "worker run --more", "worker history", "--idle-seconds",
+    "timing.warm", "timing.handler_ms",
+  ]);
+  const manifest = JSON.parse(readFileSync(path.join(root, "plugin/.codex-plugin/plugin.json"), "utf8"));
+  assert.ok(docs["README.md"].includes(`/plugins/cache/codex-board/codex-board/${manifest.version}/bin/codex-board`));
+  const { local } = example("docs/security.md").providers;
+  assert.equal(local.api, "openai-completions");
+  assert.equal(new URL(local.baseUrl).hostname, "127.0.0.1");
+  assert.ok(docs["docs/security.md"].includes(`--allow-model local/${local.models[0].id}`));
+  assert.ok(!("apiKey" in local));
+  const task = example("docs/operations.md")["api:T001"];
+  assert.equal(task.name, "implementer");
+  assert.equal(task.review.profile, "reviewer");
+  requireText(docs["docs/security.md"], [
+    "network access", "owner-only", "Anvil state", "Git objects", "--allow-node-tests",
+    "review.node", "metadata", "retain evidence", "synthetic",
+  ]);
+});
+
+test("offline checks and opt-in release trials stay distinct", () => {
+  requireText(docs["docs/testing.md"], [
+    "cargo test --offline --locked --manifest-path board/Cargo.toml",
+    "node --test .agents/plugins/manifest.test.mjs",
+    "CODEX_BOARD_LIVE=1 CODEX_BOARD_LIVE_CONFIG=/absolute/private/trial.json " +
+      "cargo test --release --locked --manifest-path board/Cargo.toml --test live -- --ignored --nocapture",
+    "Linux", "macOS", "unqualified", "five-minute idle", "five seconds",
+    "installed.json", "evidence.json", "registry/live-idle.json", "Never upload",
+    "50 replies per population", "nearest-rank", "p50", "100 ms p95", "maximum", "misses", "stage",
+  ]);
+  const trial = example("docs/testing.md");
+  assert.equal(trial.trust_local, true);
+  assert.equal(trial.allow_node_tests, true);
+  assert.deepEqual(trial.allow_model, ["anvil/llm.primary"]);
+  assert.equal(trial.anvil_origin, "https://router.example.invalid");
+});
