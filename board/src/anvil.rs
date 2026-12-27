@@ -67,7 +67,10 @@ impl Anvil {
         let status = anvil.status()?;
         anvil.project = text(&status["workspace_key"])?.to_owned();
         anvil.state = Path::new(text(&status["state_dir"])?).canonicalize()?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME")
+            .map(std::fs::canonicalize)
+            .transpose()
+            .context("Cannot resolve home directory")?;
         ensure!(
             anvil.state.is_dir()
                 && !anvil.repo.starts_with(&anvil.state)
