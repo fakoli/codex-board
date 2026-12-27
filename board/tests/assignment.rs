@@ -295,6 +295,23 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
             assert!(error.to_string().contains("Retry requires"), "{error:#}");
             assert_eq!(tampered["lease"], first["lease"]);
         }
+        // Reuse the same files on an unrelated root commit. A matching HEAD
+        // alone must never be enough to authorize the retry.
+        let checkout = Path::new(first["lease"]["worktree_path"].as_str().context("tree")?);
+        let original = git(checkout, &["rev-parse", "HEAD"])?;
+        let orphan = git(checkout, &["commit-tree", "HEAD^{tree}", "-m", "Unrelated"])?;
+        git(checkout, &["update-ref", "HEAD", &orphan, &original])?;
+        let mut detached = corrected.clone();
+        detached["previous_head"] = json!(orphan);
+        let error = author(&anvil, &journal, &registry, &mut detached, |_| {
+            panic!("invalid base")
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("clean assignment branch"),
+            "{error:#}"
+        );
+        git(checkout, &["update-ref", "HEAD", &original, &orphan])?;
         author(&anvil, &journal, &registry, &mut corrected, |_| Ok(()))?;
         assert_eq!(corrected["lease"], first["lease"]);
         assert_ne!(corrected["session_id"], first["session_id"]);
