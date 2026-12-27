@@ -1,6 +1,11 @@
+//! Local coordination. Submission requires an independent verification receipt.
 pub mod anvil;
 pub mod assignment;
+mod board;
+mod cli;
+mod dispatch;
 pub mod files;
+pub mod install;
 pub mod isolation;
 pub mod journal;
 pub mod profiles;
@@ -11,11 +16,4 @@ pub mod timing;
 pub mod verification;
 pub mod workers;
 
-pub fn run() -> anyhow::Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "__serve") {
-        return workers::serve(&args[1..]);
-    }
-    println!("codex-board {}", env!("CARGO_PKG_VERSION"));
-    Ok(())
-}
+pub use cli::run;
