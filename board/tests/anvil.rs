@@ -186,13 +186,19 @@ fn private_snapshots_omit_ignored_files_on_check_and_final_submission() -> Resul
         let outside = f.root.join("private");
         fs::write(&outside, "private")?;
         fs::write(tree.join("ignored"), "ignored")?;
-        let forbidden = json!(["ignored", outside, f.repo.join("sample.mjs")]);
+        let forbidden = json!([outside, f.repo.join("sample.mjs")]);
         fs::write(
             tree.join("sample.mjs"),
             format!(
                 r#"
 import fs from "node:fs";
-for (const name of {forbidden}) if (fs.existsSync(name)) throw Error("outside snapshot");
+import assert from "node:assert/strict";
+assert.equal(fs.existsSync("ignored"), false);
+for (const name of {forbidden}) {{
+    // Metadata visibility varies by OS. Test actual access without modifying either fixture.
+    assert.throws(() => fs.readFileSync(name), /EPERM|EACCES|ENOENT/);
+    assert.throws(() => fs.openSync(name, "r+"), /EPERM|EACCES|EROFS|ENOENT/);
+}}
 if (process.env.CODEX_BOARD_FIXTURE_TEST) throw Error("outside environment");
 fs.writeFileSync("local-only", "output");
 console.log("snapshot ok");
