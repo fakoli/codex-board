@@ -46,6 +46,10 @@ pub struct Coordinator<'a> {
 
 impl Drop for Coordinator<'_> {
     fn drop(&mut self) {
+        // A forked child must not release its parent's lock; close remains the fallback.
+        if self.owner.get() == Some(process::id()) {
+            let _ = self._lock.unlock();
+        }
         self.owner.set(None);
     }
 }
@@ -431,4 +435,24 @@ impl Journal {
             thread::sleep(remaining.min(Duration::from_millis(50)));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn duplicated_lock_descriptor_does_not_pin_coordinator() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, "project", "run")?;
+    let other = Journal::open(&directory, "project", "run")?;
+    let guard = journal.coordinator()?;
+    let duplicate = guard._lock.try_clone()?;
+    assert!(other.coordinator().is_err());
+    drop(guard);
+    let successor = other.coordinator()?;
+    assert!(journal.coordinator().is_err());
+    drop(duplicate);
+    assert!(journal.coordinator().is_err());
+    drop(successor);
+    assert!(journal.coordinator().is_ok());
+    Ok(())
 }
