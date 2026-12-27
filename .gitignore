@@ -12,9 +12,9 @@
 *.jsonl
 *.log
 *.anvil*.json
-__pycache__/
-*.py[cod]
-.venv/
 node_modules/
 dist/
 build/
+
+# Rust build outputs
+/board/target/
