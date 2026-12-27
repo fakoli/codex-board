@@ -1,8 +1,5 @@
 mod common;
-use codex_board::{anvil, assignment, files, isolation, profiles, runtime, scheduler, workers};
-#[path = "../src/verification.rs"]
-mod verification;
-use verification::{authorize, verify};
+use codex_board::verification::{authorize, verify};
 #[path = "common/pi.rs"]
 mod pi;
 
