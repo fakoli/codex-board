@@ -26,12 +26,13 @@ const TOOL_SPECS = {
   },
   board_inbox: {
     label: "Board Inbox",
-    description: "Read or wait for targeted board messages.",
+    description: "Read addressed messages. Set park to true to wait for the next unread message on this attempt. Omit after and timeout when parked.",
     parameters: {
       type: "object",
       properties: {
         after: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
         timeout: { type: "integer", minimum: 0, maximum: 30 },
+        park: { type: "boolean" },
       },
       required: [],
       additionalProperties: false,
@@ -39,7 +40,7 @@ const TOOL_SPECS = {
   },
   board_post: {
     label: "Board Post",
-    description: "Post a targeted message, question, answer, progress note, or blocked report.",
+    description: "Send a message, question, answer, progress note or blocked report. Include the recipient's attempt when a name has been reassigned.",
     parameters: {
       type: "object",
       properties: {
@@ -47,6 +48,7 @@ const TOOL_SPECS = {
         kind: { type: "string", enum: POST_KINDS },
         body: { type: "string", minLength: 1, maxLength: 4000 },
         reply_to: { type: "string", minLength: 1, maxLength: 64 },
+        attempt: { type: "string", minLength: 1, maxLength: 64 },
       },
       required: ["to", "kind", "body"],
       additionalProperties: false,
@@ -95,12 +97,17 @@ function validateArgs(name, args) {
       if (!Number.isSafeInteger(value) || value < rule.minimum || value > rule.maximum) {
         fail(name, `out of range ${key}`);
       }
+    } else if (rule.type === "boolean") {
+      if (typeof value !== "boolean") fail(name, `${key} must be a boolean`);
     } else if (typeof value !== "string" || !value.trim() || value.includes("\0") || value.length > rule.maxLength) {
       fail(name, `${key} must be nonblank and at most ${rule.maxLength} characters`);
     }
   }
   if (name === "board_post" && (args.kind === "answer") !== Object.hasOwn(args, "reply_to")) {
     fail(name, "reply_to is required only for answers");
+  }
+  if (name === "board_inbox" && args.park === true && (Object.hasOwn(args, "after") || Object.hasOwn(args, "timeout"))) {
+    fail(name, "park cannot be combined with after or timeout");
   }
 }
 
