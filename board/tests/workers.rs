@@ -20,6 +20,7 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
         r#"
       if (message === "auto") { globalThis.post = true; return ask("anvil_packet", {}); }
       if (message === "deliberate") return ask("board_inbox", {timeout:1});
+      if (message === "park") return ask("board_inbox", {park:true});
       if (message === "quiet") return setTimeout(() => settle(message), 6300);
       return settle(message);
     case "extension_ui_response":
@@ -80,19 +81,21 @@ fn progress_and_automatic_reply_deadline() -> Result<()> {
     for stage in ["cold", "first_output", "model", "handoff"] {
         assert!(result["timings"][stage][0].is_number(), "{stage}");
     }
-    let waited = workers::converse(&root, &profile, "deliberate", |_, _| {
-        let waiting = workers::snapshot(&folder)?;
-        assert_eq!(waiting["stage"], "peer_wait");
-        assert_timing(&waiting);
-        thread::sleep(Duration::from_millis(150));
-        Ok("[]".into())
-    })?;
-    assert_eq!(waited["slow_replies"], json!([]));
-    assert!(
-        waited["timings"]["peer_wait"][0]
-            .as_f64()
-            .is_some_and(|ms| ms > 100.0)
-    );
+    for wait in ["deliberate", "park"] {
+        let waited = workers::converse(&root, &profile, wait, |_, _| {
+            let waiting = workers::snapshot(&folder)?;
+            assert_eq!(waiting["stage"], "peer_wait");
+            assert_timing(&waiting);
+            thread::sleep(Duration::from_millis(150));
+            Ok("[]".into())
+        })?;
+        assert_eq!(waited["slow_replies"], json!([]));
+        assert!(
+            waited["timings"]["peer_wait"][0]
+                .as_f64()
+                .is_some_and(|ms| ms > 100.0)
+        );
+    }
     thread::scope(|scope| -> Result<()> {
         let running = scope.spawn(|| {
             workers::request(
@@ -578,6 +581,62 @@ fn managed_slot_reuses_process_with_fresh_session_and_exact_controls() -> Result
 }
 
 #[test]
+fn stale_slot_handle_cannot_restart_after_explicit_close() -> Result<()> {
+    let (_temp, root, project) = fixture()?;
+    let run_dir = root.join("test-run");
+    files::private_dir(&run_dir)?;
+    let name = "implementer";
+    let bind = || {
+        profiles::bind_slot(
+            &root,
+            &run_dir,
+            &project,
+            &json!({"name":name,"idle_seconds":1,"tools":["ask_codex"]}),
+        )
+    };
+    let directory = profiles::directory(&root, &run_dir, name)?;
+    let cold = bind()?;
+    let first = workers::converse(&root, &cold, "one", |_, _| unreachable!())?;
+    assert_eq!(first["status"], "idle");
+    let warm = bind()?;
+    assert_eq!(warm["scope"], cold["scope"]);
+    workers::close_slot(&root, &run_dir, name)?;
+    assert_eq!(workers::snapshot(&directory)?["running"], false);
+
+    for (profile, message) in [(&cold, "stale-cold"), (&warm, "stale-warm")] {
+        let result = workers::converse(&root, profile, message, |_, _| unreachable!());
+        if workers::snapshot(&directory)?["running"] == true {
+            let _ = workers::close_slot(&root, &run_dir, name);
+        }
+        assert!(result.is_err(), "{message}");
+        assert_eq!(
+            workers::snapshot(&directory)?["running"],
+            false,
+            "{message}"
+        );
+    }
+
+    let fresh = bind()?;
+    let resumed = workers::converse(&root, &fresh, "fresh", |_, _| unreachable!())?;
+    assert_eq!(resumed["status"], "idle");
+    assert_ne!(resumed["session_id"], first["session_id"]);
+    let force = |value: Value| {
+        profiles::bind_slot(
+            &root,
+            &run_dir,
+            &project,
+            &json!({"name":name,"idle_seconds":1,"tools":["ask_codex"],"fresh":value}),
+        )
+    };
+    assert!(force(json!("true")).is_err());
+    assert_eq!(bind()?["scope"], fresh["scope"]);
+    assert_ne!(force(json!(true))?["scope"], fresh["scope"]);
+    workers::close_slot(&root, &run_dir, name)?;
+    assert_eq!(workers::snapshot(&directory)?["running"], false);
+    Ok(())
+}
+
+#[test]
 fn slot_rechecks_claim_files_before_reuse_and_dispatch() -> Result<()> {
     let (_temp, root, project) = fixture()?;
     for args in [
@@ -655,10 +714,7 @@ fn failed_reset_never_prompts_old_session() -> Result<()> {
         let failed = workers::converse(&root, &profile, "two", |_, _| unreachable!());
         assert!(failed.is_err(), "{prompt}");
         let state = workers::snapshot(&profiles::directory(&root, &run_dir, name)?)?;
-        assert!(
-            state["turns"].as_u64().is_none_or(|turns| turns <= 1),
-            "{prompt}"
-        );
+        assert_eq!(state["turns"], 0, "{prompt}");
         assert_ne!(state["result"], json!("two"), "{prompt}");
     }
     Ok(())

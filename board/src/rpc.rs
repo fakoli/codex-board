@@ -132,11 +132,15 @@ pub(crate) fn workspace_hashes(
     Ok(hashes)
 }
 
-pub(crate) fn matches_inputs(directory: &Path, profile: &Value, expected: &Value) -> Result<bool> {
+pub(crate) fn matching_inputs(
+    directory: &Path,
+    profile: &Value,
+    expected: &Value,
+) -> Result<Option<BTreeMap<String, String>>> {
     use std::os::unix::fs::PermissionsExt;
     let hashes = workspace_hashes(directory, profile)?;
     if json!(hashes) != *expected {
-        return Ok(false);
+        return Ok(None);
     }
     let workspace = directory.join(profile["scope"].as_str().context("Missing worker scope")?);
     let mut executables = Vec::new();
@@ -152,7 +156,7 @@ pub(crate) fn matches_inputs(directory: &Path, profile: &Value, expected: &Value
             executables.push(path);
         }
     }
-    Ok(json!(executables) == profile["executables"])
+    Ok((json!(executables) == profile["executables"]).then_some(hashes))
 }
 
 pub(crate) fn changes(

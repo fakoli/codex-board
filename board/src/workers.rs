@@ -100,6 +100,10 @@ pub fn snapshot(directory: &Path) -> Result<Value> {
     files::refuse_links(directory)?;
     let admission = private_lock(&directory.join("admission"))?;
     admission.lock_shared()?;
+    snapshot_under_admission(directory)
+}
+
+pub(crate) fn snapshot_under_admission(directory: &Path) -> Result<Value> {
     let mut profile = binding(directory)?;
     let owner = private_lock(&directory.join("owner"))?;
     let running = !acquired(owner.try_lock_shared())?;
@@ -179,6 +183,15 @@ fn connect(directory: &Path, command: &mut Value, executable: &Path) -> Result<U
     }
     if free {
         ensure!(start, "Worker has no live session");
+        // Each slot binding can start one controller. After close or expiry only
+        // a new claim binding may start another, even with identical files.
+        if profile["slot"] == true {
+            ensure!(
+                command["previous_session"].is_null()
+                    && (!status.try_exists()? || read_json(&status)?["scope"] != profile["scope"]),
+                "Author slot ended. Bind the current claim again before dispatch"
+            );
+        }
         drop(owner);
         let mut controller = files::clean_command(executable)
             .arg("__serve")
@@ -671,18 +684,18 @@ impl<'a> Controller<'a> {
             }
             let _ = sender.send(Input::Eof);
         });
-        self.handshake(queue, false)?;
+        self.handshake(queue, None)?;
         self.sample("cold", cold)
     }
 
-    fn handshake(&mut self, queue: &Receiver<Input>, reset: bool) -> Result<()> {
+    fn handshake(&mut self, queue: &Receiver<Input>, previous: Option<&str>) -> Result<()> {
         let url = self.endpoint()?.to_owned();
         let tools: Vec<String> = serde_json::from_value(self.profile["tools"].clone())
             .context("Invalid worker tool grants")?;
         let expected = format!("Active tools {}", tools.join(","));
         let mut ready = false;
         self.deadline = Some(Instant::now() + Duration::from_secs(20));
-        if reset {
+        if previous.is_some() {
             self.rpc("new_session", None, None)?;
         } else {
             self.request_state()?;
@@ -723,6 +736,10 @@ impl<'a> Controller<'a> {
                         "get_state" => {
                             let session =
                                 rpc::validate_state(&event["data"], &self.profile, &url, None)?;
+                            ensure!(
+                                previous != Some(session.as_str()),
+                                "Pi repeated the previous session"
+                            );
                             self.state["session_id"] = json!(session);
                         }
                         "get_available_thinking_levels" => {
@@ -746,11 +763,12 @@ impl<'a> Controller<'a> {
         self.deadline = None;
         if self.profile["slot"] == true {
             ensure!(
-                command["fresh"] == true
-                    && command["more"] == true
-                    && command["previous_session"] != self.state["session_id"]
-                    && rpc::matches_inputs(self.directory, &self.profile, &command["expected"])?,
-                "Author inputs or session changed before dispatch"
+                command["fresh"] == true && command["more"] == true,
+                "Expected a managed author assignment"
+            );
+            self.before = Some(
+                rpc::matching_inputs(self.directory, &self.profile, &command["expected"])?
+                    .context("Author inputs changed before dispatch")?,
             );
         }
         self.partial.clear();
@@ -810,7 +828,7 @@ impl<'a> Controller<'a> {
             && status == "idle"
             && slot
             && command["previous_session"] == self.state["session_id"]
-            && command["previous_session"].is_string()
+            && let Some(previous) = command["previous_session"].as_str()
             && command["fresh"] == true
         {
             self.client = Some(client);
@@ -825,7 +843,7 @@ impl<'a> Controller<'a> {
             state["process_reused"] = json!(true);
             self.state = state;
             self.record("starting")?;
-            self.handshake(queue, true)?;
+            self.handshake(queue, Some(previous))?;
             self.sample("reset", reset)?;
             self.prompt(&command)?;
         } else if action == "run" && status == "idle" && !slot && command["fresh"] != true {

@@ -326,6 +326,13 @@ fn bind_from(root: &Path, project: &Path, args: &Value, source: Option<&Path>) -
 
     let folder = private_dir(&folder)?;
     let path = folder.join("profile.json");
+    ensure!(
+        args["fresh"].is_null() || args["fresh"].is_boolean(),
+        "fresh must be a boolean"
+    );
+    let admission = private_lock(&folder.join("admission"))?;
+    let owner = private_lock(&folder.join("owner"))?;
+    admission.lock()?;
     if source.is_some() {
         ensure!(
             matches!(
@@ -337,30 +344,32 @@ fn bind_from(root: &Path, project: &Path, args: &Value, source: Option<&Path>) -
         profile["slot"] = json!(true);
         profile["executables"] = json!(executables);
         if path.try_exists()? {
-            let current = crate::workers::snapshot(&folder)?;
+            let current = crate::workers::snapshot_under_admission(&folder)?;
             ensure!(current["slot"] == true, "Not a managed author slot");
             if current["running"] == true {
                 ensure!(current["status"] == "idle", "Author slot is busy");
                 let binding = read_json(&path)?;
                 profile["scope"] = current["scope"].clone();
                 profile["workspace"] = current["workspace"].clone();
-                if matches_binding(&binding, &profile)
-                    && crate::rpc::matches_inputs(&folder, &binding, &profile["source_hashes"])?
+                if args["fresh"] != true
+                    && matches_binding(&binding, &profile)
+                    && crate::rpc::matching_inputs(&folder, &binding, &profile["source_hashes"])?
+                        .is_some()
                 {
                     profile["previous_session"] = current["session_id"].clone();
                     return Ok(profile);
                 }
+                // Close goes through normal admission with this exact scope and session.
+                admission.unlock()?;
                 crate::workers::close_idle(root, &project, name, &current)?;
+                admission.lock()?;
+                ensure!(
+                    read_json(&path)?["scope"] == current["scope"],
+                    "Slot changed during close"
+                );
             }
         }
     }
-    let admission = private_lock(&folder.join("admission"))?;
-    let owner = private_lock(&folder.join("owner"))?;
-    admission.lock()?;
-    ensure!(
-        args["fresh"].is_null() || args["fresh"].is_boolean(),
-        "fresh must be a boolean"
-    );
     if source.is_none() && path.try_exists()? && args["fresh"] != true {
         let existing = read_json(&path)?;
         let scope = existing["scope"]
