@@ -9,6 +9,7 @@ use common::Fixture;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     env, fs,
     io::{BufRead, BufReader, Read},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -70,6 +71,7 @@ fn native_release() -> Result<()> {
             fixture,
             binary: env!("CARGO_BIN_EXE_codex-board").into(),
             cli: RefCell::new(vec![]),
+            reported_delays: RefCell::default(),
         };
         trial.install(&files::read_json(&path)?)?;
         let root = trial.registry();
@@ -132,6 +134,7 @@ struct Trial {
     fixture: Fixture,
     binary: PathBuf,
     cli: RefCell<Vec<(&'static str, f64)>>,
+    reported_delays: RefCell<BTreeSet<String>>,
 }
 impl Trial {
     fn registry(&self) -> PathBuf {
@@ -664,7 +667,7 @@ impl Trial {
         let format = "Use short plain sentences for summary and evidence. Avoid quotation marks inside JSON strings.";
         let entry = |name: &str, prompt: &str, samples: usize| {
             let instruction = format!(
-                "{prompt} As part of this timing trial, after editing, send exactly {samples} separate board_post calls to codex, kind progress, bodies sample-1 through sample-{samples}. Each call is one sample. You can batch the calls. Then call run_checks and finish."
+                "{prompt}\n\nAs part of this timing trial, after editing, send exactly {samples} separate board_post calls to codex, kind progress, bodies sample-1 through sample-{samples}. Each call is one sample. You can batch the calls. Then call run_checks and finish. This step is mandatory on EVERY attempt, including the initial alpha attempt, correction and refill, even if peer messaging is skipped."
             );
             json!({"name":name,"options":{"thinking":thinking,"context_window":window,"prompt":instruction},
                 "review":{"thinking":thinking,"context_window":window,"focus":format}})
@@ -782,13 +785,17 @@ impl Trial {
                     activity["activity_age_ms"],
                     activity["delayed"]
                 );
-                if let Some(alert) = activity["slow_replies"]
-                    .as_array()
-                    .and_then(|alerts| alerts.last())
-                {
+                // Each update repeats the full history of the active session.
+                for alert in activity["slow_replies"].as_array().into_iter().flatten() {
+                    let id = alert["question_id"]
+                        .as_str()
+                        .context("Missing delay identity")?;
+                    if !self.reported_delays.borrow_mut().insert(id.to_owned()) {
+                        continue;
+                    }
                     eprintln!(
-                        "Slow Board reply at {} ({} ms)",
-                        alert["stage"], alert["elapsed_ms"]
+                        "Slow Board reply at {} on {} (flagged at {} ms)",
+                        alert["stage"], item["task_id"], alert["elapsed_ms"]
                     );
                 }
             }
@@ -1112,7 +1119,7 @@ impl Trial {
             .join("attempts");
         let mut sessions = vec![];
         let mut timings = vec![];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let mut verified = 0;
         let mut corrected = 0;
         for item in fs::read_dir(&attempts)? {
@@ -1222,11 +1229,16 @@ impl Trial {
         for population in ["cli", "warm"] {
             let result = &measurements[population];
             ensure!(
-                result["count"].as_u64().is_some_and(|n| n >= 50)
-                    && result["p95_ms"]
-                        .as_f64()
-                        .is_some_and(|n| n <= timing::TARGET_MS as f64),
-                "Insufficient samples or missed {population} reply p95 target"
+                result["count"].as_u64().is_some_and(|n| n >= 50),
+                "Expected at least 50 {population} replies, recorded {}",
+                result["count"]
+            );
+            ensure!(
+                result["p95_ms"]
+                    .as_f64()
+                    .is_some_and(|n| n <= timing::TARGET_MS as f64),
+                "Missed {population} reply target. Recorded p95 of {} ms",
+                result["p95_ms"]
             );
         }
         Ok(())
