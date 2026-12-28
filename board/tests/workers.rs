@@ -238,16 +238,24 @@ fn disconnected_caller_can_recover_complete_handoff() -> Result<()> {
     Ok(())
 }
 
+const IDLE_SECONDS: u64 = 3;
+
 fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().canonicalize()?;
     let root = project.join("registry");
-    pi::configure(&root, "", false)?;
+    pi::configure(
+        &root,
+        r#"if (message === "past-idle") {
+          return setTimeout(() => settle(message), (profile.idle_seconds + 1) * 1000);
+        }"#,
+        false,
+    )?;
     for name in ["implementer", "reviewer"] {
         profiles::bind(
             &root,
             &project,
-            &json!({"name":name,"idle_seconds":1,"tools":["ask_codex"]}),
+            &json!({"name":name,"idle_seconds":IDLE_SECONDS,"tools":["ask_codex"]}),
         )?;
     }
     Ok((temp, root, project))
@@ -256,31 +264,29 @@ fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBu
 #[test]
 fn concurrent_sessions_and_exact_controls() -> Result<()> {
     let (_temp, root, project) = fixture()?;
+    let call = |command: Value| workers::request(&root, &project, "reviewer", &command);
+    let retained = call(json!({"action":"run","message":"first","more":true}))?;
     let waiting = thread::scope(|scope| -> Result<Value> {
         let slow = scope.spawn(|| {
             workers::request(
                 &root,
                 &project,
                 "implementer",
-                &json!({"action":"run","message":"slow"}),
+                &json!({"action":"run","message":"past-idle"}),
             )
         });
-        let waiting = workers::request(
-            &root,
-            &project,
-            "reviewer",
-            &json!({"action":"run","message":"ask"}),
-        )?;
+        let waiting = call(json!({"action":"run","message":"ask"}))?;
+        assert_eq!(waiting["session_id"], retained["session_id"]);
         assert_eq!(waiting["status"], "waiting");
+        assert!(waiting["idle_until"].is_null());
         assert!(!slow.is_finished());
         let finished = slow.join().expect("slow thread panicked")?;
-        assert_eq!(finished["result"], "slow");
+        assert_eq!(finished["result"], "past-idle");
         assert_eq!(finished["reason"], "complete");
         assert_ne!(finished["session_id"], waiting["session_id"]);
         Ok(waiting)
     })?;
 
-    let call = |command: Value| workers::request(&root, &project, "reviewer", &command);
     let sid = &waiting["session_id"];
     let question = &waiting["question"]["id"];
     assert_ne!(question, "call-1");
@@ -359,25 +365,29 @@ fn retained_reuse_explicit_close_and_idle_expiry() -> Result<()> {
     let call = |command: Value| workers::request(&root, &project, "reviewer", &command);
     let run = |message: &str| call(json!({"action":"run","message":message,"more":true}));
     let retained = run("first")?;
-    let again = run("again")?;
+    let original_expiry = retained["idle_until"]
+        .as_f64()
+        .context("Missing retained idle deadline")?;
+    let again = run("past-idle")?;
     assert_eq!(again["session_id"], retained["session_id"]);
     assert_eq!(again["turns"], 2);
+    assert_eq!(again["result"], "past-idle");
     assert_eq!(again["status"], "idle");
-    assert_eq!(
-        call(json!({"action":"close","id":again["session_id"]}))?["reason"],
-        "explicit_close"
-    );
-    assert_eq!(workers::snapshot(&directory)?["running"], false);
-
-    let fresh = run("fresh")?;
-    assert_ne!(fresh["session_id"], retained["session_id"]);
-    assert_eq!(fresh["turns"], 1);
-    assert!(call(json!({"action":"close","id":again["session_id"]})).is_err());
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let renewed_expiry = again["idle_until"]
+        .as_f64()
+        .context("Missing rearmed idle deadline")?;
+    let settled_at = again["last_activity_at"]
+        .as_f64()
+        .context("Missing second handoff time")?;
+    assert!(settled_at >= original_expiry);
+    // The controller timestamps expiry and settlement in consecutive clock reads.
+    assert!((renewed_expiry - settled_at - IDLE_SECONDS as f64).abs() < 0.1);
+    let deadline = Instant::now() + Duration::from_secs(IDLE_SECONDS + 5);
     loop {
         let state = workers::snapshot(&directory)?;
         if state["running"] == false {
             assert_eq!(state["reason"], "idle_timeout");
+            assert!(state["updated_at"].as_f64().unwrap() >= renewed_expiry);
             break;
         }
         ensure!(Instant::now() < deadline, "Idle worker did not expire");
@@ -385,8 +395,17 @@ fn retained_reuse_explicit_close_and_idle_expiry() -> Result<()> {
     }
     assert_eq!(
         files::read_json(&directory.join("last.json"))?["result"],
-        "fresh"
+        "past-idle"
     );
+    let fresh = run("fresh")?;
+    assert_ne!(fresh["session_id"], retained["session_id"]);
+    assert_eq!(fresh["turns"], 1);
+    assert!(call(json!({"action":"close","id":again["session_id"]})).is_err());
+    assert_eq!(
+        call(json!({"action":"close","id":fresh["session_id"]}))?["reason"],
+        "explicit_close"
+    );
+    assert_eq!(workers::snapshot(&directory)?["running"], false);
     Ok(())
 }
 

@@ -77,14 +77,21 @@ existing file requires both. Files live in a private workspace. A direct run
 leaves its changes there and takes no Anvil claim. Use the plan workflow
 above for implementation, independent verification and submission.
 
-A completed run closes its session. To keep a conversation for known follow-up,
-use `worker run --more`. Pass multiple bound name and message pairs to run
-workers concurrently. Close the session with `worker close NAME SESSION_ID`
-when finished. Idle expiry defaults to five minutes. Set `--idle-seconds`
-when defining or binding a worker to change it. Active work and unanswered
-questions stay open. After expiry the next run starts a fresh conversation
-with the same role and workspace. Use `worker bind --fresh` with the complete
-new scope to replace a stopped binding and keep the prior files.
+Pass multiple bound name and message pairs to run workers concurrently.
+By default each session closes when its work finishes. Use `worker run --more`
+only when you expect a follow-up.
+
+The five-minute idle timer starts after a run with `--more` finishes.
+Starting another turn clears it. A long model response, a running check or
+an unanswered question can outlast five minutes. Even a silent worker stays
+active while it works. Another completed turn with `--more` starts a full
+new interval. Checking status leaves the deadline unchanged.
+
+Set `--idle-seconds` when defining or binding a worker to change the interval.
+Close a retained session early with `worker close NAME SESSION_ID`. After
+expiry the next run starts a fresh conversation with the same role and
+workspace. Use `worker bind --fresh` with the complete new scope to replace
+a stopped binding and keep the prior files.
 
 Use `worker show NAME` to inspect a direct question or session ID. For a
 direct worker, use `worker reply NAME QUESTION_ID BODY`. The session commands
