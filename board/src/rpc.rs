@@ -137,26 +137,24 @@ pub(crate) fn matching_inputs(
     profile: &Value,
     expected: &Value,
 ) -> Result<Option<BTreeMap<String, String>>> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::MetadataExt;
     let hashes = workspace_hashes(directory, profile)?;
     if json!(hashes) != *expected {
         return Ok(None);
     }
     let workspace = directory.join(profile["scope"].as_str().context("Missing worker scope")?);
-    let mut executables = Vec::new();
+    let executables = profiles::scope_files(&profile["executables"])?;
     for path in hashes.keys() {
-        if workspace
-            .join(path)
-            .symlink_metadata()?
-            .permissions()
-            .mode()
-            & 0o111
-            != 0
-        {
-            executables.push(path);
+        let expected_mode = if executables.contains(path) {
+            0o700
+        } else {
+            0o600
+        };
+        if workspace.join(path).symlink_metadata()?.mode() & 0o7777 != expected_mode {
+            return Ok(None);
         }
     }
-    Ok((json!(executables) == profile["executables"]).then_some(hashes))
+    Ok(Some(hashes))
 }
 
 pub(crate) fn changes(

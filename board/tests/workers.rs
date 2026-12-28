@@ -638,16 +638,18 @@ fn stale_slot_handle_cannot_restart_after_explicit_close() -> Result<()> {
 
 #[test]
 fn slot_rechecks_claim_files_before_reuse_and_dispatch() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let (_temp, root, project) = fixture()?;
+    std::fs::write(project.join("seed"), "input")?;
     for args in [
         &["init", "-q"][..],
+        &["add", "seed"],
         &[
             "-c",
             "user.name=Fixture",
             "-c",
             "user.email=test@example.invalid",
             "commit",
-            "--allow-empty",
             "-qm",
             "Initial",
         ],
@@ -666,11 +668,16 @@ fn slot_rechecks_claim_files_before_reuse_and_dispatch() -> Result<()> {
             &root,
             &run,
             &project,
-            &json!({"name":"implementer","write":["new.txt"]}),
+            &json!({"name":"implementer","context":["seed"],"write":["new.txt"],"idle_seconds":3}),
         )
     };
     let assign = |profile: &Value| workers::converse(&root, profile, "one", |_, _| unreachable!());
+    let initial = bind()?;
+    assign(&initial)?;
+    let seed = Path::new(initial["workspace"].as_str().unwrap()).join("seed");
+    std::fs::set_permissions(seed, std::fs::Permissions::from_mode(0o644))?;
     let first = bind()?;
+    assert_ne!(first["scope"], initial["scope"]);
     assign(&first)?;
     let file = |profile: &Value| Path::new(profile["workspace"].as_str().unwrap()).join("new.txt");
     std::fs::write(file(&first), "old output")?;
