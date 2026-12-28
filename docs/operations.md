@@ -236,11 +236,6 @@ managed plugin and marketplace and removes their package files. If ownership
 or contents differ, inspect the conflict before trying again. Preserve
 unrelated files and installations.
 
-For a marketplace Git install, choose one plugin and recover open work before
-removal. Remove it with `codex plugin remove codex-board@fakoli-agent-plugins`.
-Keep the registry and evidence for recovery. Do not run the standalone
-uninstaller for this route.
-
 For a standalone upgrade, install the chosen revision with the same home and registry.
 The installer checks the registered version against its cached manifest and
 refuses unexpected files. Use the new binary path from the installer.
