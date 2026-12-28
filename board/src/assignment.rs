@@ -415,6 +415,7 @@ fn inbox(
     attempt: &str,
     args: &Value,
     cursor: &Value,
+    delivered_answers: &BTreeSet<u64>,
     validate_claim: impl Fn() -> Result<()>,
 ) -> Result<(String, u64)> {
     let park = args
@@ -455,8 +456,8 @@ fn inbox(
         let mut incoming = vec![];
         for row in &rows {
             position = row["seq"].as_u64().context("Missing journal sequence")?;
-            // A coordinator decision is delivered by ask_codex alone.
-            if row["recipient"] == name && !(row["sender"] == "codex" && row["kind"] == "answer") {
+            // Suppress only answers already delivered by blocking ask_codex.
+            if row["recipient"] == name && !delivered_answers.contains(&position) {
                 incoming.push(fields(
                     row,
                     &[
@@ -491,6 +492,7 @@ fn ask(
     assignment: &mut Value,
     question: &str,
     request_id: &str,
+    delivered_answers: &mut BTreeSet<u64>,
     save: &impl Fn(&Value) -> Result<()>,
 ) -> Result<String> {
     let name = text(assignment, "name")?.to_owned();
@@ -506,6 +508,7 @@ fn ask(
         for row in journal.wait(&name, &attempt, position, Duration::from_secs(5))? {
             position = row["seq"].as_u64().context("Missing journal sequence")?;
             if row["kind"] == "answer" && row["reply_to"] == event["id"] {
+                delivered_answers.insert(position);
                 assignment["phase"] = json!("working");
                 assignment
                     .as_object_mut()
@@ -640,6 +643,7 @@ pub fn author(
     author_packet["likely_files"] = packet["likely_files"].clone();
     let mut received = false;
     let mut checked = Value::Null;
+    let mut delivered_answers = BTreeSet::new();
     let current = anvil.current(&lease)?;
     ensure!(
         current["head_commit"] == head && current["dirty_paths"] == json!([]),
@@ -669,6 +673,7 @@ pub fn author(
                 assignment,
                 text(args, "question")?,
                 &request_id,
+                &mut delivered_answers,
                 &save,
             ),
             "board_post" => post(journal, &name, &attempt, args, &request_id),
@@ -683,6 +688,7 @@ pub fn author(
                     &attempt,
                     args,
                     assignment.get("board_after").unwrap_or(&json!(0)),
+                    &delivered_answers,
                     || anvil.current(&lease).map(|_| ()),
                 )?;
                 assignment["phase"] = json!("working");
