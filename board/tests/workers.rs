@@ -238,16 +238,24 @@ fn disconnected_caller_can_recover_complete_handoff() -> Result<()> {
     Ok(())
 }
 
+const IDLE_SECONDS: u64 = 3;
+
 fn fixture() -> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().canonicalize()?;
     let root = project.join("registry");
-    pi::configure(&root, "", false)?;
+    pi::configure(
+        &root,
+        r#"if (message === "past-idle") {
+          return setTimeout(() => settle(message), (profile.idle_seconds + 1) * 1000);
+        }"#,
+        false,
+    )?;
     for name in ["implementer", "reviewer"] {
         profiles::bind(
             &root,
             &project,
-            &json!({"name":name,"idle_seconds":1,"tools":["ask_codex"]}),
+            &json!({"name":name,"idle_seconds":IDLE_SECONDS,"tools":["ask_codex"]}),
         )?;
     }
     Ok((temp, root, project))
@@ -264,7 +272,7 @@ fn concurrent_sessions_and_exact_controls() -> Result<()> {
                 &root,
                 &project,
                 "implementer",
-                &json!({"action":"run","message":"slow"}),
+                &json!({"action":"run","message":"past-idle"}),
             )
         });
         let waiting = call(json!({"action":"run","message":"ask"}))?;
@@ -273,7 +281,7 @@ fn concurrent_sessions_and_exact_controls() -> Result<()> {
         assert!(waiting["idle_until"].is_null());
         assert!(!slow.is_finished());
         let finished = slow.join().expect("slow thread panicked")?;
-        assert_eq!(finished["result"], "slow");
+        assert_eq!(finished["result"], "past-idle");
         assert_eq!(finished["reason"], "complete");
         assert_ne!(finished["session_id"], waiting["session_id"]);
         Ok(waiting)
@@ -360,18 +368,21 @@ fn retained_reuse_explicit_close_and_idle_expiry() -> Result<()> {
     let original_expiry = retained["idle_until"]
         .as_f64()
         .context("Missing retained idle deadline")?;
-    // The fixture stays silent for 1.5 seconds, past the one-second idle limit.
-    let again = run("slow")?;
+    let again = run("past-idle")?;
     assert_eq!(again["session_id"], retained["session_id"]);
     assert_eq!(again["turns"], 2);
-    assert_eq!(again["result"], "slow");
+    assert_eq!(again["result"], "past-idle");
     assert_eq!(again["status"], "idle");
     let renewed_expiry = again["idle_until"]
         .as_f64()
         .context("Missing rearmed idle deadline")?;
-    assert!(again["last_activity_at"].as_f64().unwrap() >= original_expiry);
-    assert!(renewed_expiry >= original_expiry + 1.0);
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let settled_at = again["last_activity_at"]
+        .as_f64()
+        .context("Missing second handoff time")?;
+    assert!(settled_at >= original_expiry);
+    // The controller timestamps expiry and settlement in consecutive clock reads.
+    assert!((renewed_expiry - settled_at - IDLE_SECONDS as f64).abs() < 0.1);
+    let deadline = Instant::now() + Duration::from_secs(IDLE_SECONDS + 5);
     loop {
         let state = workers::snapshot(&directory)?;
         if state["running"] == false {
@@ -384,7 +395,7 @@ fn retained_reuse_explicit_close_and_idle_expiry() -> Result<()> {
     }
     assert_eq!(
         files::read_json(&directory.join("last.json"))?["result"],
-        "slow"
+        "past-idle"
     );
     let fresh = run("fresh")?;
     assert_ne!(fresh["session_id"], retained["session_id"]);
