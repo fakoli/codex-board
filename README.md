@@ -17,7 +17,27 @@ Node.js 22+, Codex CLI 0.180.0, Pi 1.10.0 and Anvil State-RS
 `/usr/bin/bwrap`. macOS needs `/usr/bin/sandbox-exec`. You’ll also need a
 trusted local model in Pi and a Git project with approved, planned Anvil work.
 
-**Install** one local plugin from the root of the Codex Board source checkout.
+**Install one copy.** If your Codex marketplace lists Board, use the marketplace
+route. Otherwise use the standalone installer.
+
+**Marketplace.** For a registered `fakoli-agent-plugins` catalog, run
+
+```sh
+codex plugin add codex-board@fakoli-agent-plugins --json
+```
+
+Open a fresh Codex session and ask Codex Board to check setup. The skill builds
+the Rust executable on first use. To do this manually, set `root` to the
+absolute `installedPath` from the result. Build from that trusted checkout.
+
+```sh
+(cd "$root" && cargo build --locked --release --manifest-path board/Cargo.toml --target-dir board/target)
+board="$root/board/target/release/codex-board"
+```
+
+Rebuild after an upgrade. Skip the standalone installer.
+
+**Standalone.** From the root of the Codex Board source checkout, run
 
 ```sh
 cargo run --locked --release --manifest-path board/Cargo.toml -- install

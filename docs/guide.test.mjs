@@ -76,6 +76,19 @@ test("operators and the installed skill can recover a retained author", () => {
   requireText(docs["docs/operations.md"], ["waiting_for_message", "idle_until", "original_attempt"]);
 });
 
+test("the marketplace skill and guide build the same local executable", () => {
+  const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
+  for (const text of [skill, docs["README.md"]]) {
+    requireText(text, [
+      "installedPath",
+      '(cd "$root" && cargo build --locked --release --manifest-path board/Cargo.toml --target-dir board/target)',
+      "$root/board/target/release/codex-board",
+    ]);
+  }
+  requireText(docs["README.md"], ["codex plugin add codex-board@fakoli-agent-plugins --json"]);
+  requireText(docs["docs/operations.md"], ["codex plugin remove codex-board@fakoli-agent-plugins"]);
+});
+
 test("offline checks and opt-in release trials stay distinct", () => {
   requireText(docs["docs/testing.md"], [
     "cargo test --offline --locked --manifest-path board/Cargo.toml",
