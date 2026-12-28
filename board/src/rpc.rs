@@ -132,6 +132,29 @@ pub(crate) fn workspace_hashes(
     Ok(hashes)
 }
 
+pub(crate) fn matches_inputs(directory: &Path, profile: &Value, expected: &Value) -> Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let hashes = workspace_hashes(directory, profile)?;
+    if json!(hashes) != *expected {
+        return Ok(false);
+    }
+    let workspace = directory.join(profile["scope"].as_str().context("Missing worker scope")?);
+    let mut executables = Vec::new();
+    for path in hashes.keys() {
+        if workspace
+            .join(path)
+            .symlink_metadata()?
+            .permissions()
+            .mode()
+            & 0o111
+            != 0
+        {
+            executables.push(path);
+        }
+    }
+    Ok(json!(executables) == profile["executables"])
+}
+
 pub(crate) fn changes(
     profile: &Value,
     before: &BTreeMap<String, String>,

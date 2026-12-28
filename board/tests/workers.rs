@@ -499,3 +499,167 @@ fn closing_reports_heartbeat_until_pi_exits() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn managed_slot_reuses_process_with_fresh_session_and_exact_controls() -> Result<()> {
+    let (_temp, root, project) = fixture()?;
+    let run_dir = root.join("test-run");
+    files::private_dir(&run_dir)?;
+    let name = "implementer";
+    let bind = || {
+        profiles::bind_slot(
+            &root,
+            &run_dir,
+            &project,
+            &json!({"name":name,"tools":["ask_codex"]}),
+        )
+    };
+    let profile = bind()?;
+    let first = workers::converse(&root, &profile, "ask", |question, _| {
+        assert_eq!(question["tool"], "ask_codex");
+        assert!(bind().is_err());
+        assert!(workers::close_slot(&root, &run_dir, name).is_err());
+        Ok("one".to_owned())
+    })?;
+    assert_eq!(first["status"], "idle");
+    assert_eq!(first["process_reused"], false);
+    assert_eq!(first["turns"], 1);
+    assert!(first["sandbox_pid"].is_number());
+    assert!(first["controller_pid"].is_number());
+    let profile = bind()?;
+    let second = workers::converse(&root, &profile, "two", |_, _| unreachable!())?;
+    assert_eq!(second["status"], "idle");
+    assert_eq!(second["process_reused"], true);
+    assert_eq!(second["sandbox_pid"], first["sandbox_pid"]);
+    assert_eq!(second["controller_pid"], first["controller_pid"]);
+    assert_ne!(second["session_id"], first["session_id"]);
+    assert!(second["timings"]["cold"].is_null());
+    assert!(workers::converse(&root, &profile, "stale", |_, _| unreachable!()).is_err());
+    assert_eq!(second["turns"], 1);
+    assert!(
+        second["timings"]["reset"]
+            .as_array()
+            .is_some_and(|samples| !samples.is_empty())
+    );
+    assert!(
+        workers::request(
+            &root,
+            &run_dir,
+            name,
+            &json!({"action":"cancel","id":first["session_id"]})
+        )
+        .is_err()
+    );
+    assert!(
+        workers::request(
+            &root,
+            &run_dir,
+            name,
+            &json!({"action":"run","message":"direct"})
+        )
+        .is_err()
+    );
+    let changed = profiles::bind_slot(
+        &root,
+        &run_dir,
+        &project,
+        &json!({"name":name,"tools":["read"]}),
+    )?;
+    assert_ne!(changed["scope"], profile["scope"]);
+    let third = workers::converse(&root, &changed, "three", |_, _| unreachable!())?;
+    assert_eq!(third["process_reused"], false);
+    assert_eq!(third["active_tools"], json!(["read"]));
+    workers::close_slot(&root, &run_dir, name)?;
+    assert_eq!(
+        workers::snapshot(&profiles::directory(&root, &run_dir, name)?)?["running"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn slot_rechecks_claim_files_before_reuse_and_dispatch() -> Result<()> {
+    let (_temp, root, project) = fixture()?;
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Initial",
+        ],
+    ] {
+        assert!(
+            files::clean_command("git")
+                .current_dir(&project)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let run = files::private_dir(&root.join("run"))?;
+    let bind = || {
+        profiles::bind_slot(
+            &root,
+            &run,
+            &project,
+            &json!({"name":"implementer","write":["new.txt"]}),
+        )
+    };
+    let assign = |profile: &Value| workers::converse(&root, profile, "one", |_, _| unreachable!());
+    let first = bind()?;
+    assign(&first)?;
+    let file = |profile: &Value| Path::new(profile["workspace"].as_str().unwrap()).join("new.txt");
+    std::fs::write(file(&first), "old output")?;
+    let second = bind()?;
+    assert_ne!(second["scope"], first["scope"]);
+    assert!(!file(&second).exists());
+    assign(&second)?;
+    let third = bind()?;
+    assert_eq!(third["scope"], second["scope"]);
+    std::fs::write(file(&third), "late output")?;
+    assert!(assign(&third).is_err());
+    let state = workers::snapshot(&profiles::directory(&root, &run, "implementer")?)?;
+    assert_eq!(state["turns"], 0);
+    assert_eq!(state["running"], false);
+    Ok(())
+}
+
+#[test]
+fn failed_reset_never_prompts_old_session() -> Result<()> {
+    let (_temp, root, project) = fixture()?;
+    let run_dir = root.join("test-run");
+    files::private_dir(&run_dir)?;
+    for (prompt, name) in [
+        ("repeat-session", "implementer"),
+        ("cancel-reset", "tester"),
+        ("uncleared-reset", "implementer"),
+    ] {
+        let bind = || {
+            profiles::bind_slot(
+                &root,
+                &run_dir,
+                &project,
+                &json!({"name":name,"tools":["ask_codex"],"prompt":prompt}),
+            )
+        };
+        let profile = bind()?;
+        let first = workers::converse(&root, &profile, "one", |_, _| unreachable!())?;
+        assert_eq!(first["status"], "idle");
+        assert_eq!(first["turns"], 1);
+        let profile = bind()?;
+        let failed = workers::converse(&root, &profile, "two", |_, _| unreachable!());
+        assert!(failed.is_err(), "{prompt}");
+        let state = workers::snapshot(&profiles::directory(&root, &run_dir, name)?)?;
+        assert!(
+            state["turns"].as_u64().is_none_or(|turns| turns <= 1),
+            "{prompt}"
+        );
+        assert_ne!(state["result"], json!("two"), "{prompt}");
+    }
+    Ok(())
+}
