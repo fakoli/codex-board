@@ -33,6 +33,13 @@ test("plugin manifest identifies the packaged version and skills directory", () 
   assert.match(manifest.description, /Anvil/);
 });
 
+test("root plugin manifest matches packaged metadata for Git installs", () => {
+  const packaged = JSON.parse(read("plugin/.codex-plugin/plugin.json"));
+  const rootManifest = JSON.parse(read(".codex-plugin/plugin.json"));
+  assert.equal(rootManifest.skills, "./plugin/skills/");
+  assert.deepEqual(rootManifest, { ...packaged, skills: "./plugin/skills/" });
+});
+
 test("exactly one skill points to the installed binary", () => {
   const skills = "plugin/skills";
   assert.deepEqual(fs.readdirSync(path.join(root, skills)), ["codex-board"]);

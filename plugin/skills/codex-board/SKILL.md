@@ -5,10 +5,22 @@ description: Start or resume work on approved Anvil plans with named local Pi wo
 
 # Codex Board
 
-Resolve `../../bin/codex-board` from this skill's directory and use its absolute
-path as `"$board"` below. Run commands in the selected Git checkout. For a new
-installation, run `cargo run --locked --release --manifest-path board/Cargo.toml -- install`
-from the source repository, then open a fresh Codex session.
+Use the absolute path of the installed executable as `"$board"`. Run Board in
+the selected Git checkout. Use only the installation that supplied this skill.
+
+- **Standalone.** Resolve `../../bin/codex-board` from this skill's directory.
+- **Git marketplace.** For `codex-board@fakoli-agent-plugins`, resolve `../../..`
+  from this skill's directory (`plugin/skills/codex-board`) as `root`. Confirm
+  it is the trusted plugin's `installedPath` with `.codex-plugin/plugin.json`
+  and `board/Cargo.lock`. Use `$root/board/target/release/codex-board`.
+  Build it once if missing and rebuild after an upgrade. Stop on build failure.
+
+  ```sh
+  (cd "$root" && cargo build --locked --release --manifest-path board/Cargo.toml --target-dir board/target)
+  ```
+
+If the layout is unexpected, stop and check the installation. Never build from
+the user's project or run a second installer.
 
 ## Start or resume
 
@@ -123,3 +135,6 @@ durable acknowledgment and automatic Pi tool requests through controller reply.
 Flag each miss immediately with its stage. Show startup, model time, human and
 peer waits, and checks separately. Preserve work, claims and model selection on
 delays. Keep private records local and publish only synthetic examples.
+
+To remove the marketplace plugin, settle open work first and use
+`codex plugin remove codex-board@fakoli-agent-plugins`. Keep the private registry.

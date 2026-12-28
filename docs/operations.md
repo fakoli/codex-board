@@ -216,6 +216,17 @@ for a model output limit.
 Pause dispatch if installation checks fail. Reconcile active work and claims,
 then close the settled run and preserve its private registry and evidence.
 
+**Git marketplace.** To remove only Board, run
+
+```sh
+codex plugin remove codex-board@fakoli-agent-plugins
+```
+
+Keep the shared marketplace registered. After an upgrade, rebuild from the
+new `installedPath` and check `doctor` and `status` in a fresh session.
+
+**Standalone.** Use the installed executable to remove its local marketplace.
+
 ```sh
 "$board" uninstall
 ```
@@ -225,7 +236,12 @@ managed plugin and marketplace and removes their package files. If ownership
 or contents differ, inspect the conflict before trying again. Preserve
 unrelated files and installations.
 
-For an upgrade, install the chosen revision with the same home and registry.
+For a marketplace Git install, choose one plugin and recover open work before
+removal. Remove it with `codex plugin remove codex-board@fakoli-agent-plugins`.
+Keep the registry and evidence for recovery. Do not run the standalone
+uninstaller for this route.
+
+For a standalone upgrade, install the chosen revision with the same home and registry.
 The installer checks the registered version against its cached manifest and
 refuses unexpected files. Use the new binary path from the installer.
 For rollback, install from the previous trusted source revision using

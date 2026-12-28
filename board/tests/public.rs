@@ -36,6 +36,7 @@ const IGNORED: &[&str] = &[
 ];
 const REQUIRED: &[&str] = &[
     ".gitignore",
+    ".codex-plugin/plugin.json",
     ".agents/plugins/marketplace.json",
     ".agents/plugins/manifest.test.mjs",
     ".github/workflows/checks.yml",
