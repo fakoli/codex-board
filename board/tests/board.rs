@@ -574,9 +574,26 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         // Occupy the same files in an unselected plan so start cannot dispatch.
         fixture.add_plan("hold", common::PRD)?;
         let lease = anvil.claim("hold:T001", "other", "hold-1", 1, &fixture.head()?)?;
+        invoke(&[
+            "worker",
+            "define",
+            "short",
+            "Complete the assignment.",
+            "--idle-seconds",
+            "1",
+        ])?;
+        let brief = fixture.root.join("brief.json");
+        write_new(&brief, &json!({"demo:T001":{"name":"short"}}))?;
+        let start = [
+            "start",
+            "demo",
+            "--more",
+            "--brief",
+            brief.to_str().unwrap(),
+        ];
         let race = thread::scope(|scope| {
-            let a = scope.spawn(|| invoke(&["start", "demo"]));
-            let b = scope.spawn(|| invoke(&["start", "demo"]));
+            let a = scope.spawn(|| invoke(&start));
+            let b = scope.spawn(|| invoke(&start));
             [a.join().unwrap(), b.join().unwrap()]
         });
         assert_eq!(race.iter().filter(|r| r.is_ok()).count(), 1, "{race:?}");
@@ -600,13 +617,14 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         let mut pending = run["brief"][task].clone();
         pending["offer"] = invoke(&["preview", "demo"])?["offers"][0].clone();
         pending["task_id"] = json!(task);
-        pending["name"] = json!("implementer");
+        pending["name"] = json!("short");
         pending["attempt"] = json!(attempt);
         pending["run_id"] = json!(run_id);
         pending["phase"] = json!("offered");
         let record_path = directory.join(format!("attempts/{attempt}.json"));
         write_new(&record_path, &pending)?;
         run["attempts"][task] = json!(attempt);
+        run["slots"]["short"] = json!(attempt);
         codex_board::files::atomic_json(&metadata, &run)?;
         assert_eq!(status()?["tasks"][0]["next_step"], "resume");
         // A persisted launch ticket without a live writer is still resumable.
@@ -644,7 +662,7 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             .arg(&root)
             .arg("--project")
             .arg(&fixture.repo)
-            .args(["post", "implementer", "Allowed", "--request-id", "same"])
+            .args(["post", "short", "Allowed", "--request-id", "same"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
@@ -661,7 +679,7 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert!(delayed.try_wait()?.is_none());
         guard.commit()?;
         assert!(delayed.wait()?.success());
-        let send = || invoke(&["post", "implementer", "Allowed", "--request-id", "same"]);
+        let send = || invoke(&["post", "short", "Allowed", "--request-id", "same"]);
         assert_eq!(send()?, send()?);
         assert_eq!(status()?["questions"][0]["id"], question);
         assert!(invoke(&["reply", "stale", "one"]).is_err());
@@ -673,6 +691,8 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         let row = &parked["tasks"][0];
         assert_eq!(row["next_step"], "post");
         assert_eq!(row["activity"]["stage"], "peer_wait");
+        assert!(row["session_id"].is_string());
+        assert!(row["activity"]["model_turns"].is_number());
         assert_eq!(
             invoke(&["diagnose", task])?["notice"],
             "waiting_for_message"
@@ -680,17 +700,31 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_eq!(row["session_id"], state["tasks"][0]["session_id"]);
         let sent = send()?;
         assert_eq!(sent["recipient_attempt"], attempt);
-        assert!(invoke(&["post", "implementer", "Wrong", "--attempt", "stale"]).is_err());
+        assert!(invoke(&["post", "short", "Wrong", "--attempt", "stale"]).is_err());
         let still = invoke(&["wait", "--timeout", "0"])?;
         assert_eq!(still["active"][0]["phase"], "parked");
         assert_eq!(
             still["active"][0]["activity"]["model_turns"],
             row["activity"]["model_turns"]
         );
+        // A parked author stays active beyond its one-second idle limit.
+        thread::sleep(Duration::from_millis(1200));
+        let held = status()?;
+        let slot = &held["slots"]["short"];
+        assert_eq!(slot["running"], true);
+        assert!(slot["idle_until"].is_null());
+        assert_eq!(slot["session_id"], row["session_id"]);
+        let held_row = &held["tasks"][0];
+        assert_eq!(held_row["phase"], "parked");
+        assert_eq!(held_row["session_id"], row["session_id"]);
+        assert_eq!(
+            held_row["activity"]["model_turns"],
+            row["activity"]["model_turns"]
+        );
         let wake = || {
             invoke(&[
                 "post",
-                "implementer",
+                "short",
                 "Next",
                 "--attempt",
                 &attempt,
@@ -702,7 +736,7 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         let candidate = until("candidate")?;
         assert_eq!(wake()?, received);
         assert_eq!(candidate["tasks"][0]["session_id"], row["session_id"]);
-        let late = invoke(&["post", "implementer", "Later", "--attempt", &attempt])?;
+        let late = invoke(&["post", "short", "Later", "--attempt", &attempt])?;
         assert_eq!(late["queued_for_codex"], true);
         assert_eq!(late["original_attempt"], attempt);
         assert_eq!(
@@ -815,6 +849,7 @@ esac
         assert_eq!(done["tasks"][0]["commit"], candidate["tasks"][0]["commit"]);
         assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
         assert_eq!(invoke(&["close"])?["closed"], true);
+        assert!(invoke(&["post", "short", "After close", "--attempt", &attempt]).is_err());
         assert!(invoke(&["resume"]).is_err());
         assert_eq!(fixture.anvil(&["status"])?["active_claim_count"], 0);
         Ok(())

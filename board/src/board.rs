@@ -429,13 +429,21 @@ impl Board {
     }
 
     fn phase_progress(record: &Value) -> Value {
-        let stage = match record["phase"].as_str() {
-            Some("submitting") => "submit_checks",
-            Some("offered" | "claimed") => "claim",
-            _ => "starting",
+        let phase = record["phase"].as_str().unwrap_or("unknown");
+        let stage = match phase {
+            "submitting" => "submit_checks",
+            "offered" | "claimed" => "claim",
+            "working" if record["timings"]["handoff"].is_array() => "handoff",
+            _ => phase,
         };
-        json!({"stage":stage,"stage_elapsed_ms":record["phase_started_at_ms"].as_u64()
-            .map(|start| files::now_ms().saturating_sub(start))})
+        // Dispatch time cannot tell us when a later handoff or wait began.
+        let started = match phase {
+            "offered" | "claimed" | "submitting" | "verifying" => {
+                record["phase_started_at_ms"].as_u64()
+            }
+            _ => None,
+        };
+        json!({"stage":stage,"stage_elapsed_ms":started.map(|start| files::now_ms().saturating_sub(start))})
     }
 
     fn activity(&self, record: &Value) -> Result<Value> {
@@ -1051,4 +1059,16 @@ fn record_timings(record: &Value, sessions: &mut Vec<Value>) {
     if let Some(ms) = record["submission_ms"].as_f64() {
         sessions.push(json!({"submit_checks":[ms]}));
     }
+}
+
+#[test]
+fn saving_a_retained_result_is_not_process_startup() {
+    let mut record = json!({"phase":"working","phase_started_at_ms":1,"timings":{"handoff":[8.0]}});
+    let saving = Board::phase_progress(&record);
+    assert_eq!(saving["stage"], "handoff");
+    assert!(saving["stage_elapsed_ms"].is_null());
+    record["phase"] = json!("candidate");
+    let candidate = Board::phase_progress(&record);
+    assert_eq!(candidate["stage"], "candidate");
+    assert!(candidate["stage_elapsed_ms"].is_null());
 }
