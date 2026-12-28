@@ -285,8 +285,14 @@ impl Anvil {
     pub fn current(&self, lease: &Value) -> Result<Value> {
         let claim = &lease["claim"];
         let task = text(&claim["task_id"])?;
-        let plan = self.plan(task_plan(task)?)?;
-        let record = self.show(task)?;
+        let name = task_plan(task)?;
+        let (plan, record, repo_common) = std::thread::scope(|scope| -> Result<_> {
+            let worker = scope.spawn(|| self.plan(name));
+            let record = self.show(task);
+            let repo_common = common_dir(&self.repo);
+            let plan = worker.join().map_err(|_| anyhow!("Plan lookup panicked"))?;
+            Ok((plan?, record?, repo_common?))
+        })?;
         let live = &record["active_claim"];
         let fields = [
             "holder",
@@ -328,7 +334,7 @@ impl Anvil {
                 && context["base_sha"] == lease["base_sha"]
                 && context["start_sha"] == lease["start_sha"]
                 && git(tree, &["branch", "--show-current"])? == text(&live["branch"])?
-                && common_dir(tree)? == common_dir(&self.repo)?,
+                && common_dir(tree)? == repo_common,
             "Worktree custody changed"
         );
         Ok(record)

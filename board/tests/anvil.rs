@@ -179,6 +179,8 @@ fn revalidates_worktree_claim_identity_packet_and_release() -> Result<()> {
             ("worktree_path", json!(f.repo)),
             ("project", json!("displaced")),
             ("task_revision", json!(42)),
+            ("revision", json!(42)),
+            ("source_sha256", json!("0".repeat(64))),
             ("checks", json!([])),
             ("start_sha", json!("a".repeat(40))),
         ] {
