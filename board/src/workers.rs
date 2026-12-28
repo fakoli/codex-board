@@ -1,4 +1,4 @@
-//! One owner process per live Pi conversation. The registry outlives its clients.
+//! One controller per live Pi process. The registry outlives its clients.
 use crate::{
     files::{self, atomic_json, private_lock, read_json},
     profiles, rpc, runtime,
@@ -100,6 +100,10 @@ pub fn snapshot(directory: &Path) -> Result<Value> {
     files::refuse_links(directory)?;
     let admission = private_lock(&directory.join("admission"))?;
     admission.lock_shared()?;
+    snapshot_under_admission(directory)
+}
+
+pub(crate) fn snapshot_under_admission(directory: &Path) -> Result<Value> {
     let mut profile = binding(directory)?;
     let owner = private_lock(&directory.join("owner"))?;
     let running = !acquired(owner.try_lock_shared())?;
@@ -154,6 +158,10 @@ fn connect(directory: &Path, command: &mut Value, executable: &Path) -> Result<U
     admission.lock()?;
     let profile = binding(directory)?;
     ensure!(
+        (command["slot"] == true) == (profile["slot"] == true),
+        "Manage this author through its Board run"
+    );
+    ensure!(
         command["scope"].is_null() || command["scope"] == profile["scope"],
         "Worker scope changed before dispatch"
     );
@@ -175,6 +183,15 @@ fn connect(directory: &Path, command: &mut Value, executable: &Path) -> Result<U
     }
     if free {
         ensure!(start, "Worker has no live session");
+        // Each slot binding can start one controller. After close or expiry only
+        // a new claim binding may start another, even with identical files.
+        if profile["slot"] == true {
+            ensure!(
+                command["previous_session"].is_null()
+                    && (!status.try_exists()? || read_json(&status)?["scope"] != profile["scope"]),
+                "Author slot ended. Bind the current claim again before dispatch"
+            );
+        }
         drop(owner);
         let mut controller = files::clean_command(executable)
             .arg("__serve")
@@ -217,6 +234,42 @@ fn connect(directory: &Path, command: &mut Value, executable: &Path) -> Result<U
 }
 
 pub fn request(root: &Path, project: &Path, name: &str, command: &Value) -> Result<Value> {
+    ensure!(command["slot"].is_null(), "Reserved Board control");
+    exchange(root, project, name, command)
+}
+
+pub fn close_slot(root: &Path, run: &Path, name: &str) -> Result<()> {
+    let directory = profiles::directory(root, run, name)?;
+    if directory.join("profile.json").try_exists()? {
+        let state = snapshot(&directory)?;
+        ensure!(state["slot"] == true, "Not a managed author slot");
+        if state["running"] == true {
+            close_idle(root, run, name, &state)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn close_idle(root: &Path, run: &Path, name: &str, state: &Value) -> Result<()> {
+    ensure!(
+        state["slot"] == true && state["status"] == "idle" && state["session_id"].is_string(),
+        "Cannot release an active author"
+    );
+    let close =
+        json!({"action":"close","slot":true,"scope":state["scope"],"id":state["session_id"]});
+    match exchange(root, run, name, &close) {
+        Ok(result) => ensure!(result["status"] == "closed", "Author did not close cleanly"),
+        Err(error) => {
+            let current = snapshot(&profiles::directory(root, run, name)?)?;
+            if current["running"] == true || current["reason"] != "idle_timeout" {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn exchange(root: &Path, project: &Path, name: &str, command: &Value) -> Result<Value> {
     let executable = match TEST_EXECUTABLE.get() {
         Some(path) => PathBuf::from(path),
         None => env::current_exe()?,
@@ -285,16 +338,21 @@ pub fn converse(
     let project = Path::new(profile["project"].as_str().context("Missing project")?);
     let saved = binding(&profiles::directory(root, project, name)?)?;
     ensure!(
-        saved.as_object().is_some_and(|fields| fields
-            .iter()
-            .all(|(key, value)| profile.get(key) == Some(value))),
+        profiles::matches_binding(&saved, profile),
         "Worker binding changed before assignment"
     );
+    let slot = profile["slot"] == true;
     let call = |mut command: Value| {
         command["scope"] = profile["scope"].clone();
-        request(root, project, name, &command)
+        command["slot"] = json!(slot);
+        exchange(root, project, name, &command)
     };
-    let mut result = call(json!({"action":"run","message":message,"fresh":true}))?;
+    let mut assignment = json!({"action":"run","message":message,"fresh":true,"more":slot});
+    if slot {
+        assignment["previous_session"] = profile["previous_session"].clone();
+        assignment["expected"] = profile["source_hashes"].clone();
+    }
+    let mut result = call(assignment)?;
     let session = result["session_id"].clone();
     let outcome = (|| {
         loop {
@@ -317,7 +375,11 @@ pub fn converse(
             );
             if result["status"] != "waiting" {
                 ensure!(
-                    result["status"] == "closed" && result["reason"] == "complete",
+                    if slot {
+                        result["status"] == "idle" && result["keep_for_followup"] == true
+                    } else {
+                        result["status"] == "closed" && result["reason"] == "complete"
+                    },
                     "Expected a complete Pi handoff"
                 );
                 return Ok(result);
@@ -383,6 +445,16 @@ struct Controller<'a> {
 }
 
 impl<'a> Controller<'a> {
+    fn initial_state(profile: &Value) -> Value {
+        json!({
+            "name":profile["name"], "scope":profile["scope"], "workspace":profile["workspace"],
+            "model":profile["model"], "thinking":profile["thinking"], "context_window":profile["context_window"],
+            "active_tools":profile["tools"], "started_at":seconds(), "turns":0, "controller_pid":std::process::id(),
+            "status":"starting", "last_activity":"starting","last_activity_at":seconds(), "timings":{},
+            "slow_replies":[], "process_reused":false
+        })
+    }
+
     fn new(directory: &'a Path, profile: Value) -> Result<Self> {
         let root = directory
             .ancestors()
@@ -394,13 +466,7 @@ impl<'a> Controller<'a> {
             directory == profiles::directory(root, project, name)?,
             "Worker project mismatch"
         );
-        let state = json!({
-            "name":profile["name"], "scope":profile["scope"], "workspace":profile["workspace"],
-            "model":profile["model"], "thinking":profile["thinking"], "context_window":profile["context_window"],
-            "active_tools":profile["tools"], "started_at":seconds(), "turns":0, "controller_pid":std::process::id(),
-            "status":"starting", "last_activity":"starting","last_activity_at":seconds(), "timings":{},
-            "slow_replies":[]
-        });
+        let state = Self::initial_state(&profile);
         Ok(Self {
             directory,
             root,
@@ -574,10 +640,19 @@ impl<'a> Controller<'a> {
         let id = files::id();
         let mut command = json!({"id":id,"type":action});
         if let Some(text) = message {
-            command["message"] = text.clone();
+            command[if action == "set_session_name" {
+                "name"
+            } else {
+                "message"
+            }] = text.clone();
         }
         self.pending.insert(id, (action, client));
         self.write(&command)
+    }
+
+    fn request_state(&mut self) -> Result<()> {
+        self.rpc("get_available_thinking_levels", None, None)?;
+        self.rpc("get_state", None, None)
     }
 
     fn response(&mut self, event: &Value) -> Result<(&'static str, Option<UnixStream>)> {
@@ -596,7 +671,7 @@ impl<'a> Controller<'a> {
     fn start(&mut self, queue: &Receiver<Input>, sender: SyncSender<Input>) -> Result<()> {
         let cold = Instant::now();
         self.before = Some(rpc::workspace_hashes(self.directory, &self.profile)?);
-        let url = self.endpoint()?.to_owned();
+        self.endpoint()?;
         self.child = Some(runtime::launch(self.directory, &self.profile)?);
         let child = self.child.as_mut().context("Missing Pi process")?;
         self.state["sandbox_pid"] = json!(child.id());
@@ -609,13 +684,22 @@ impl<'a> Controller<'a> {
             }
             let _ = sender.send(Input::Eof);
         });
-        self.rpc("get_available_thinking_levels", None, None)?;
-        self.rpc("get_state", None, None)?;
+        self.handshake(queue, None)?;
+        self.sample("cold", cold)
+    }
+
+    fn handshake(&mut self, queue: &Receiver<Input>, previous: Option<&str>) -> Result<()> {
+        let url = self.endpoint()?.to_owned();
         let tools: Vec<String> = serde_json::from_value(self.profile["tools"].clone())
             .context("Invalid worker tool grants")?;
         let expected = format!("Active tools {}", tools.join(","));
         let mut ready = false;
         self.deadline = Some(Instant::now() + Duration::from_secs(20));
+        if previous.is_some() {
+            self.rpc("new_session", None, None)?;
+        } else {
+            self.request_state()?;
+        }
         while !self.pending.is_empty() {
             let event = match self.next(queue)?.context("Pi startup timed out")? {
                 Input::Control(_, client) => {
@@ -637,15 +721,31 @@ impl<'a> Controller<'a> {
                         event["success"] == true,
                         "Pi startup command failed verification"
                     );
-                    if command == "get_state" {
-                        self.state["session_id"] = json!(rpc::validate_state(
-                            &event["data"],
-                            &self.profile,
-                            &url,
-                            None
-                        )?);
-                    } else {
-                        rpc::validate_levels(&event["data"], &self.profile)?;
+                    match command {
+                        "new_session" => {
+                            ensure!(
+                                event["data"]["cancelled"] == false,
+                                "Pi cancelled the session reset"
+                            );
+                            let name = self.profile["name"].clone();
+                            self.rpc("set_session_name", Some(&name), None)?;
+                        }
+                        "set_session_name" => {
+                            self.request_state()?;
+                        }
+                        "get_state" => {
+                            let session =
+                                rpc::validate_state(&event["data"], &self.profile, &url, None)?;
+                            ensure!(
+                                previous != Some(session.as_str()),
+                                "Pi repeated the previous session"
+                            );
+                            self.state["session_id"] = json!(session);
+                        }
+                        "get_available_thinking_levels" => {
+                            rpc::validate_levels(&event["data"], &self.profile)?;
+                        }
+                        _ => bail!("Unexpected Pi startup response"),
                     }
                 }
                 Some("extension_error" | "extension_ui_request") | None => {
@@ -655,12 +755,22 @@ impl<'a> Controller<'a> {
             }
         }
         ensure!(ready, "Pi tools failed verification");
-        self.sample("cold", cold)
+        Ok(())
     }
 
     fn prompt(&mut self, command: &Value) -> Result<()> {
         self.endpoint()?;
         self.deadline = None;
+        if self.profile["slot"] == true {
+            ensure!(
+                command["fresh"] == true && command["more"] == true,
+                "Expected a managed author assignment"
+            );
+            self.before = Some(
+                rpc::matching_inputs(self.directory, &self.profile, &command["expected"])?
+                    .context("Author inputs changed before dispatch")?,
+            );
+        }
         self.partial.clear();
         let turns = self.state["turns"].as_u64().context("Invalid turn count")? + 1;
         let reset = json!({
@@ -684,14 +794,20 @@ impl<'a> Controller<'a> {
         self.rpc("prompt", Some(&command["message"]), None)
     }
 
-    fn control(&mut self, command: Value, client: UnixStream) -> Result<Option<&'static str>> {
+    fn control(
+        &mut self,
+        command: Value,
+        client: UnixStream,
+        queue: &Receiver<Input>,
+    ) -> Result<Option<&'static str>> {
         let action = command["action"]
             .as_str()
             .context("Missing worker action")?;
         let status = self.state["status"]
             .as_str()
             .context("Missing worker status")?;
-        if command["scope"] != self.profile["scope"] {
+        let slot = self.profile["slot"] == true;
+        if command["scope"] != self.profile["scope"] || (command["slot"] == true) != slot {
             refuse(client, "Worker scope changed before dispatch");
         } else if matches!(action, "close" | "cancel" | "steer" | "follow_up")
             && command["id"] != self.state["session_id"]
@@ -708,7 +824,29 @@ impl<'a> Controller<'a> {
             self.state["question"] = Value::Null;
             self.rpc("abort", None, None)?;
             return Ok(Some("cancelled"));
-        } else if action == "run" && status == "idle" && command["fresh"] != true {
+        } else if action == "run"
+            && status == "idle"
+            && slot
+            && command["previous_session"] == self.state["session_id"]
+            && let Some(previous) = command["previous_session"].as_str()
+            && command["fresh"] == true
+        {
+            self.client = Some(client);
+            self.deadline = None;
+            let reset = Instant::now();
+            self.state["reason"] = json!("new_claim");
+            self.state["status"] = json!("closed");
+            self.archive_session()?;
+            self.partial.clear();
+            let mut state = Self::initial_state(&self.profile);
+            state["sandbox_pid"] = self.state["sandbox_pid"].clone();
+            state["process_reused"] = json!(true);
+            self.state = state;
+            self.record("starting")?;
+            self.handshake(queue, Some(previous))?;
+            self.sample("reset", reset)?;
+            self.prompt(&command)?;
+        } else if action == "run" && status == "idle" && !slot && command["fresh"] != true {
             self.client = Some(client);
             self.prompt(&command)?;
         } else if action == "reply"
@@ -833,9 +971,10 @@ impl<'a> Controller<'a> {
         let question = rpc::question(event, &self.profile)?;
         let mut stage = question["tool"].as_str().context("Missing worker tool")?;
         if stage == "board_inbox"
-            && question["arguments"]["timeout"]
-                .as_u64()
-                .is_some_and(|n| n > 0)
+            && (question["arguments"]["park"] == true
+                || question["arguments"]["timeout"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0))
         {
             stage = "peer_wait";
         }
@@ -924,7 +1063,10 @@ impl<'a> Controller<'a> {
                 }
                 Some(Input::Eof) => bail!("Pi exited early or returned invalid JSONL"),
                 Some(Input::Control(command, client)) if self.child.is_none() => {
-                    if command["action"] != "run" || command["scope"] != self.profile["scope"] {
+                    if command["action"] != "run"
+                        || command["scope"] != self.profile["scope"]
+                        || (command["slot"] == true) != (self.profile["slot"] == true)
+                    {
                         refuse(client, "Expected a scoped worker assignment");
                         continue;
                     }
@@ -933,7 +1075,7 @@ impl<'a> Controller<'a> {
                     self.prompt(&command)?;
                 }
                 Some(Input::Control(command, client)) => {
-                    if let Some(reason) = self.control(command, client)? {
+                    if let Some(reason) = self.control(command, client, queue)? {
                         return Ok(reason);
                     }
                 }
@@ -996,6 +1138,10 @@ impl<'a> Controller<'a> {
                 self.record("failed")?;
             }
         }
+        self.archive_session()
+    }
+
+    fn archive_session(&self) -> Result<()> {
         if self.state["session_id"].is_string() {
             let mut entry = json!({});
             for field in [

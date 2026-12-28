@@ -65,6 +65,17 @@ test("the installer, private controls and recovery commands are documented", () 
   ]);
 });
 
+test("operators and the installed skill can recover a retained author", () => {
+  const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
+  for (const guide of [docs["docs/operations.md"], skill]) {
+    requireText(guide, ["--more", "--attempt", "queued_for_codex", "parked", "process_reused"]);
+    for (const action of ["preview", "start"]) {
+      assert.match(guide, new RegExp(`\\b${action}\\b[^\n]*--more\\b`));
+    }
+  }
+  requireText(docs["docs/operations.md"], ["waiting_for_message", "idle_until", "original_attempt"]);
+});
+
 test("offline checks and opt-in release trials stay distinct", () => {
   requireText(docs["docs/testing.md"], [
     "cargo test --offline --locked --manifest-path board/Cargo.toml",
@@ -73,6 +84,7 @@ test("offline checks and opt-in release trials stay distinct", () => {
       "cargo test --release --locked --manifest-path board/Cargo.toml --test live -- --ignored --nocapture",
     "Linux", "macOS", "unqualified", "five-minute idle", "five seconds",
     "installed.json", "evidence.json", "registry/live-idle.json", "Never upload", "conflict",
+    "start --more", "process_reused", "sandbox_pid", "session_id", "queued_for_codex", "reset",
     "50 replies per population", "nearest-rank", "p50", "100 ms p95", "maximum", "misses", "stage",
   ]);
   const trial = example("docs/testing.md");

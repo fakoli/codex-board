@@ -46,6 +46,7 @@ const profile = JSON.parse(fs.readFileSync(process.env.CODEX_BOARD_PROFILE));
 const [provider, ...parts] = profile.model.split("/");
 const model = {provider, id:parts.join("/"), contextWindow:profile.context_window, baseUrl:"http://127.0.0.1:8888/v1"};
 let sessionId = randomUUID();
+let sessionName = profile.name;
 if (profile.prompt === "simulate-bad-model") model.id = "wrong-startup-model";
 const emit = event => console.log(JSON.stringify(event));
 const notify = message => emit({type:"extension_ui_request", method:"notify", message});
@@ -62,17 +63,28 @@ function ask(tool, args, id = randomUUID()) {
 }
 notify("Active tools " + profile.tools.join(","));
 createInterface({input:process.stdin}).on("line", line => {
-  const {id, type, message, value} = JSON.parse(line);
+  const {id, type, message, value, name} = JSON.parse(line);
   const reply = data => emit({type:"response", id, command:type, success:true, data});
   switch (type) {
     case "get_state":
-      return reply({model, sessionId, sessionName:profile.name, messageCount:count,
+      return reply({model, sessionId, sessionName, messageCount:count,
                     isStreaming:false, isCompacting:false, thinkingLevel:profile.thinking,
                     pendingMessageCount:0});
     case "get_available_thinking_levels": return reply({levels:[profile.thinking]});
     case "get_session_stats":
       if (badStats) return reply(null);
       return reply({sessionId, contextUsage:{contextWindow:profile.context_window, tokens:100}});
+    case "new_session":
+      if (profile.prompt === "cancel-reset") return reply({cancelled:true});
+      if (profile.prompt !== "repeat-session") sessionId = randomUUID();
+      sessionName = undefined;
+      count = profile.prompt === "uncleared-reset" ? 1 : 0;
+      badStats = false;
+      notify("Active tools " + profile.tools.join(","));
+      return reply({cancelled:false});
+    case "set_session_name":
+      sessionName = name;
+      return reply({});
     case "prompt":
       reply({disposition:"started"});
       count++;

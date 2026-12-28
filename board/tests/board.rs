@@ -472,12 +472,19 @@ const RECONNECT: &str = r#"
         return settle(JSON.stringify({verdict:"pass",summary:"Checked the sample",evidence:{C1:"Observed the expected 1"}}));
     }
     switch(++globalThis.stage) {
-      case 1:return ask("ask_codex",{question:"Which output?"});
-      case 2:
+      case 1:return ask("board_post",{to:"codex",kind:"question",body:"Which fixture?"});
+      case 2:return ask("ask_codex",{question:"Which output?"});
+      case 3:
         if(value!=="one") process.exit(2);
+        return ask("board_inbox",{park:true});
+      case 4:
+        if (JSON.parse(value).map(e=>e.body).join(",") !== "Sample,Allowed") process.exit(3);
+        return ask("board_inbox",{park:true});
+      case 5:
+        if (JSON.parse(value).length !== 1 || JSON.parse(value)[0].body !== "Next") process.exit(4);
         fs.writeFileSync("sample.mjs","console.log(1); // candidate\n");
         return ask("run_checks",{});
-      case 3: return settle("Edited the sample.");
+      case 6: return settle("Edited the sample.");
     }
 "#;
 
@@ -516,7 +523,11 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             loop {
                 let state = status()?;
                 let row = &state["tasks"][0];
-                if row["phase"] == expected && (expected == "waiting" || row["writer"] != true) {
+                if row["phase"] == expected
+                    && (expected != "parked"
+                        || row["activity"]["timings"]["peer_wait"][0].is_number())
+                    && (matches!(expected, "waiting" | "parked") || row["writer"] != true)
+                {
                     return Ok(state);
                 }
                 ensure!(
@@ -563,9 +574,26 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         // Occupy the same files in an unselected plan so start cannot dispatch.
         fixture.add_plan("hold", common::PRD)?;
         let lease = anvil.claim("hold:T001", "other", "hold-1", 1, &fixture.head()?)?;
+        invoke(&[
+            "worker",
+            "define",
+            "short",
+            "Complete the assignment.",
+            "--idle-seconds",
+            "1",
+        ])?;
+        let brief = fixture.root.join("brief.json");
+        write_new(&brief, &json!({"demo:T001":{"name":"short"}}))?;
+        let start = [
+            "start",
+            "demo",
+            "--more",
+            "--brief",
+            brief.to_str().unwrap(),
+        ];
         let race = thread::scope(|scope| {
-            let a = scope.spawn(|| invoke(&["start", "demo"]));
-            let b = scope.spawn(|| invoke(&["start", "demo"]));
+            let a = scope.spawn(|| invoke(&start));
+            let b = scope.spawn(|| invoke(&start));
             [a.join().unwrap(), b.join().unwrap()]
         });
         assert_eq!(race.iter().filter(|r| r.is_ok()).count(), 1, "{race:?}");
@@ -589,13 +617,14 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         let mut pending = run["brief"][task].clone();
         pending["offer"] = invoke(&["preview", "demo"])?["offers"][0].clone();
         pending["task_id"] = json!(task);
-        pending["name"] = json!("implementer");
+        pending["name"] = json!("short");
         pending["attempt"] = json!(attempt);
         pending["run_id"] = json!(run_id);
         pending["phase"] = json!("offered");
         let record_path = directory.join(format!("attempts/{attempt}.json"));
         write_new(&record_path, &pending)?;
         run["attempts"][task] = json!(attempt);
+        run["slots"]["short"] = json!(attempt);
         codex_board::files::atomic_json(&metadata, &run)?;
         assert_eq!(status()?["tasks"][0]["next_step"], "resume");
         // A persisted launch ticket without a live writer is still resumable.
@@ -613,7 +642,13 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_eq!(detail["router"]["status"], "unavailable");
         assert!(detail["elapsed_ms"].is_number() && detail["stage_elapsed_ms"].is_number());
         assert!(detail.get("question").is_none() && detail.get("session_id").is_none());
-        let question = state["questions"][0]["id"]
+        // An asynchronous question and a blocking decision need separate answers.
+        let message = state["questions"][0]["id"]
+            .as_str()
+            .context("Missing inbox question")?;
+        assert_eq!(state["questions"][0]["body"], "Which fixture?");
+        invoke(&["reply", message, "Sample"])?;
+        let question = state["questions"][1]["id"]
             .as_str()
             .context("Missing question")?;
         assert!(invoke(&["close"]).is_err());
@@ -627,7 +662,7 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             .arg(&root)
             .arg("--project")
             .arg(&fixture.repo)
-            .args(["post", "implementer", "Allowed", "--request-id", "same"])
+            .args(["post", "short", "Allowed", "--request-id", "same"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
@@ -644,12 +679,70 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert!(delayed.try_wait()?.is_none());
         guard.commit()?;
         assert!(delayed.wait()?.success());
-        let send = || invoke(&["post", "implementer", "Allowed", "--request-id", "same"]);
+        let send = || invoke(&["post", "short", "Allowed", "--request-id", "same"]);
         assert_eq!(send()?, send()?);
+        assert_eq!(status()?["questions"][0]["id"], question);
         assert!(invoke(&["reply", "stale", "one"]).is_err());
         invoke(&["reply", question, "one"])?;
         assert!(invoke(&["reply", question, "two"]).is_err());
+        // The first park consumes the earlier post and asynchronous answer.
+        // The replay and the decision already delivered by ask_codex stay out.
+        let parked = until("parked")?;
+        let row = &parked["tasks"][0];
+        assert_eq!(row["next_step"], "post");
+        assert_eq!(row["activity"]["stage"], "peer_wait");
+        assert!(row["session_id"].is_string());
+        assert!(row["activity"]["model_turns"].is_number());
+        assert_eq!(
+            invoke(&["diagnose", task])?["notice"],
+            "waiting_for_message"
+        );
+        assert_eq!(row["session_id"], state["tasks"][0]["session_id"]);
+        let sent = send()?;
+        assert_eq!(sent["recipient_attempt"], attempt);
+        assert!(invoke(&["post", "short", "Wrong", "--attempt", "stale"]).is_err());
+        let still = invoke(&["wait", "--timeout", "0"])?;
+        assert_eq!(still["active"][0]["phase"], "parked");
+        assert_eq!(
+            still["active"][0]["activity"]["model_turns"],
+            row["activity"]["model_turns"]
+        );
+        // A parked author stays active beyond its one-second idle limit.
+        thread::sleep(Duration::from_millis(1200));
+        let held = status()?;
+        let slot = &held["slots"]["short"];
+        assert_eq!(slot["running"], true);
+        assert!(slot["idle_until"].is_null());
+        assert_eq!(slot["session_id"], row["session_id"]);
+        let held_row = &held["tasks"][0];
+        assert_eq!(held_row["phase"], "parked");
+        assert_eq!(held_row["session_id"], row["session_id"]);
+        assert_eq!(
+            held_row["activity"]["model_turns"],
+            row["activity"]["model_turns"]
+        );
+        let wake = || {
+            invoke(&[
+                "post",
+                "short",
+                "Next",
+                "--attempt",
+                &attempt,
+                "--request-id",
+                "next",
+            ])
+        };
+        let received = wake()?;
         let candidate = until("candidate")?;
+        assert_eq!(wake()?, received);
+        assert_eq!(candidate["tasks"][0]["session_id"], row["session_id"]);
+        let late = invoke(&["post", "short", "Later", "--attempt", &attempt])?;
+        assert_eq!(late["queued_for_codex"], true);
+        assert_eq!(late["original_attempt"], attempt);
+        assert_eq!(
+            status()?["tasks"][0]["commit"],
+            candidate["tasks"][0]["commit"]
+        );
         assert_eq!(candidate["paused"], true);
         assert_eq!(candidate["tasks"][0]["status"], "claimed");
         let events = invoke(&["messages"])?;
@@ -745,17 +838,18 @@ esac
         })?;
         assert_eq!(done["tasks"][0]["status"], "done");
         assert_eq!(done["tasks"][0]["integrated"], false);
-        assert_eq!(done["timing"]["handler_ms"]["post"]["count"], 3);
+        assert_eq!(done["timing"]["handler_ms"]["post"]["count"], 7);
         assert!(
             done["timing"]["handler_ms"]["post"]["misses"]
                 .as_u64()
                 .unwrap()
                 > 0
         );
-        assert_eq!(done["timing"]["handler_ms"]["reply"]["count"], 1);
+        assert_eq!(done["timing"]["handler_ms"]["reply"]["count"], 2);
         assert_eq!(done["tasks"][0]["commit"], candidate["tasks"][0]["commit"]);
         assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
         assert_eq!(invoke(&["close"])?["closed"], true);
+        assert!(invoke(&["post", "short", "After close", "--attempt", &attempt]).is_err());
         assert!(invoke(&["resume"]).is_err());
         assert_eq!(fixture.anvil(&["status"])?["active_claim_count"], 0);
         Ok(())

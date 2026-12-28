@@ -31,6 +31,9 @@ pub struct Run {
     state: PathBuf,
     plans: Vec<String>,
     jobs: usize,
+    // In a retained run each name points to the latest attempt, even after expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slots: Option<BTreeMap<String, String>>,
     contract: String,
     provider: String,
     pub brief: Value,
@@ -110,6 +113,7 @@ impl Board {
         plans: Vec<String>,
         jobs: usize,
         settings: Value,
+        more: bool,
     ) -> Result<Value> {
         let anvil = Anvil::new(repo)?;
         let preview = scheduler::schedule(&anvil, &plans, jobs, &[], &[], None)?;
@@ -133,6 +137,7 @@ impl Board {
             state: anvil.state.clone(),
             plans,
             jobs,
+            slots: more.then(BTreeMap::new),
             contract: contract(&preview)?,
             provider: fingerprint(&root)?,
             brief,
@@ -281,14 +286,25 @@ impl Board {
         self.journal.ack("codex", "codex", seq)?;
         Ok(json!({"acknowledged":seq}))
     }
-    pub fn post(&self, name: &str, body: &str, request_id: Option<String>) -> Result<Value> {
-        ensure!(
-            !self.run.closed && name != "codex",
-            "Select an active worker"
-        );
+    pub fn post(
+        &self,
+        name: &str,
+        attempt: Option<&str>,
+        body: &str,
+        request_id: Option<String>,
+    ) -> Result<Value> {
+        ensure!(name != "codex", "Select an author");
+        let _guard = self.guard()?;
         let key = request_id.unwrap_or_else(files::id);
-        self.journal
-            .post("codex", "codex", name, "message", body, &key, None)
+        self.journal.post_to(
+            "codex",
+            "codex",
+            (name, attempt),
+            "message",
+            body,
+            &key,
+            None,
+        )
     }
     pub fn reply(&self, question: &str, body: &str) -> Result<Value> {
         ensure!(!self.run.closed, "Run is closed");
@@ -326,7 +342,47 @@ impl Board {
         }
         Ok(pending)
     }
+    pub(crate) fn slot_directory(&self, record: &Value) -> Result<Option<&Path>> {
+        let Some(slots) = &self.run.slots else {
+            return Ok(None);
+        };
+        ensure!(
+            slots.get(text(record, "name")?).map(String::as_str) == Some(attempt_id(record)?),
+            "This attempt no longer owns its author slot"
+        );
+        Ok(Some(&self.directory))
+    }
+
+    fn slot(&self, name: &str) -> Result<Value> {
+        let directory = profiles::directory(&self.root, &self.directory, name)?;
+        if !directory.join("profile.json").try_exists()? {
+            return Ok(Value::Null);
+        }
+        let snapshot = workers::snapshot(&directory)?;
+        ensure!(snapshot["slot"] == true, "Expected a managed author slot");
+        Ok(snapshot)
+    }
+
     fn worker_state(&self, record: &Value) -> Result<Value> {
+        if record["phase"] != "verifying"
+            && let Some(slots) = &self.run.slots
+        {
+            let name = text(record, "name")?;
+            if slots.get(name).map(String::as_str) != record["attempt"].as_str() {
+                return Ok(Value::Null);
+            }
+            let state = self.slot(name)?;
+            // An idle process isn't work in progress. Show it separately in the roster.
+            if state["status"] == "idle"
+                || state["scope"] != record["scope"]
+                || (record["session_id"].is_string() && record["session_id"] != state["session_id"])
+                || (state["session_id"].is_string()
+                    && record["previous_session"] == state["session_id"])
+            {
+                return Ok(Value::Null);
+            }
+            return Ok(state);
+        }
         let Some(tree) = record["lease"]["worktree_path"].as_str() else {
             return Ok(Value::Null);
         };
@@ -358,7 +414,7 @@ impl Board {
         let record = self.record(task)?;
         let phase = text(&record, "phase")?.to_owned();
         let mut state = match phase.as_str() {
-            "working" | "waiting" | "verifying" => self.worker_state(&record)?,
+            "working" | "waiting" | "parked" | "verifying" => self.worker_state(&record)?,
             "submitting" | "offered" | "claimed" => Value::Null,
             _ if record["receipt"]["session_id"].is_string() => record["receipt"].clone(),
             _ => record.clone(),
@@ -373,13 +429,21 @@ impl Board {
     }
 
     fn phase_progress(record: &Value) -> Value {
-        let stage = match record["phase"].as_str() {
-            Some("submitting") => "submit_checks",
-            Some("offered" | "claimed") => "claim",
-            _ => "starting",
+        let phase = record["phase"].as_str().unwrap_or("unknown");
+        let stage = match phase {
+            "submitting" => "submit_checks",
+            "offered" | "claimed" => "claim",
+            "working" if record["timings"]["handoff"].is_array() => "handoff",
+            _ => phase,
         };
-        json!({"stage":stage,"stage_elapsed_ms":record["phase_started_at_ms"].as_u64()
-            .map(|start| files::now_ms().saturating_sub(start))})
+        // Dispatch time cannot tell us when a later handoff or wait began.
+        let started = match phase {
+            "offered" | "claimed" | "submitting" | "verifying" => {
+                record["phase_started_at_ms"].as_u64()
+            }
+            _ => None,
+        };
+        json!({"stage":stage,"stage_elapsed_ms":started.map(|start| files::now_ms().saturating_sub(start))})
     }
 
     fn activity(&self, record: &Value) -> Result<Value> {
@@ -408,6 +472,9 @@ impl Board {
             "timings",
         ] {
             activity[key] = snapshot[key].clone();
+        }
+        if snapshot["stage"] == "peer_wait" || snapshot["stage"] == "ask_codex" {
+            activity["delayed"] = json!(false);
         }
         Ok(activity)
     }
@@ -492,6 +559,11 @@ impl Board {
                         && claim["claim_id"] != record["lease"]["claim"]["claim_id"]),
                 "Reconcile the open claim for {task} in Anvil before closing"
             );
+        }
+        if let Some(slots) = &self.run.slots {
+            for name in slots.keys() {
+                workers::close_slot(&self.root, &self.directory, name)?;
+            }
         }
         for task in self.run.attempts.keys() {
             self.retire(&self.record(task)?)?;
@@ -676,6 +748,26 @@ impl Board {
                 );
             }
         }
+        if let Some(slots) = &next.slots {
+            // Each busy name reserves one capacity unit, including offers whose
+            // children have not started. Spare capacity alone can stay warm.
+            let mut spare = next.jobs.saturating_sub(busy.len());
+            for name in slots.keys().filter(|name| !busy.contains(*name)) {
+                let state = self.slot(name)?;
+                if state["running"] != true {
+                    continue;
+                }
+                ensure!(
+                    state["status"] == "idle",
+                    "Reconcile active author {name} before dispatch"
+                );
+                if spare == 0 {
+                    workers::close_idle(&self.root, &self.directory, name, &state)?;
+                } else {
+                    spare -= 1;
+                }
+            }
+        }
         for record in settled {
             self.retire(&record)?;
             if record["phase"] == "declined" {
@@ -688,6 +780,9 @@ impl Board {
             if *stage == "offered" {
                 let task = text(entry, "task_id")?;
                 let attempt = attempt_id(entry)?;
+                if let Some(slots) = &mut next.slots {
+                    slots.insert(text(entry, "name")?.to_owned(), attempt.to_owned());
+                }
                 self.save_record(entry)?;
                 if let Some(previous) = next.attempts.insert(task.to_owned(), attempt.to_owned())
                     && previous != attempt
@@ -716,7 +811,7 @@ impl Board {
             launched.push(json!({"task_id":task,"name":record["name"],"attempt":record["attempt"],"phase":stage}));
         }
         Ok(
-            json!({"run_id":next.id,"paused":false,"dispatched":launched,"held":holds,"skipped":refused}),
+            json!({"run_id":next.id,"more":next.slots.is_some(),"paused":false,"dispatched":launched,"held":holds,"skipped":refused}),
         )
     }
 
@@ -765,6 +860,51 @@ impl Board {
         Ok(summary)
     }
 
+    fn roster(&self) -> Result<Value> {
+        let mut entries = json!({});
+        if let Some(slots) = &self.run.slots {
+            for (name, attempt) in slots {
+                let record = read_json(&self.path(attempt)?)?;
+                ensure!(
+                    record["name"] == *name
+                        && record["attempt"] == *attempt
+                        && record["run_id"] == self.run.id,
+                    "Slot identity mismatch"
+                );
+                let state = self.slot(name)?;
+                let reason = match state["reason"].as_str() {
+                    Some(reason @ ("idle_timeout" | "explicit_close" | "cancelled")) => {
+                        Some(reason)
+                    }
+                    _ => record["start_reason"].as_str(),
+                };
+                let mut entry = json!({
+                    "task_id":record["task_id"],"attempt":attempt,"phase":record["phase"],
+                    "running":state["running"] == true, "status":state["status"].as_str().unwrap_or("reserved"),
+                    "reason":reason,
+                    "idle_until":if state["status"]=="idle" {state["idle_until"].clone()} else {Value::Null}
+                });
+                if state["scope"] == record["scope"]
+                    && state["session_id"] != record["previous_session"]
+                {
+                    for key in [
+                        "stage",
+                        "session_id",
+                        "sandbox_pid",
+                        "controller_pid",
+                        "process_reused",
+                        "timings",
+                        "last_activity_at",
+                    ] {
+                        entry[key] = state[key].clone();
+                    }
+                }
+                entries[name] = entry;
+            }
+        }
+        Ok(entries)
+    }
+
     pub fn status(&self) -> Result<Value> {
         let anvil = anvil_with_identity(&self.run)?;
         // A worker publishes completion after Anvil confirms it. Read in the
@@ -806,6 +946,16 @@ impl Board {
                     row[field] = record[field].clone();
                 }
                 row["writer"] = json!(working);
+                if self.run.slots.is_some() {
+                    for field in [
+                        "process_reused",
+                        "start_reason",
+                        "sandbox_pid",
+                        "controller_pid",
+                    ] {
+                        row[field] = record[field].clone();
+                    }
+                }
                 row["commit"] = record["candidate"]["commit"].clone();
                 row["verdict"] = record["receipt"]["verdict"].clone();
                 row["verifier"] = record["receipt"]["session_id"].clone();
@@ -837,18 +987,20 @@ impl Board {
                                 | "claimed"
                                 | "working"
                                 | "waiting"
+                                | "parked"
                                 | "submitting"
                                 | "verifying"
                         ))
                 {
                     row["phase"] = json!("reconcile");
                     "reconcile"
-                } else if working && phase != "waiting" {
+                } else if working && !matches!(phase, "waiting" | "parked") {
                     "wait"
                 } else {
                     match phase {
                         "verified" | "candidate" | "refused" | "declined" => "resume",
                         "waiting" => "reply",
+                        "parked" => "post",
                         "changes_required" => "retry",
                         "review_blocked" => "reverify",
                         "done" => "integrate",
@@ -858,7 +1010,8 @@ impl Board {
                 record_timings(&record, &mut timings);
                 if working {
                     if (phase == "verifying" && record["receipt"].is_null())
-                        || (record["timings"].is_null() && matches!(phase, "working" | "waiting"))
+                        || (record["timings"].is_null()
+                            && matches!(phase, "working" | "waiting" | "parked"))
                     {
                         timings.push(activity["timings"].clone());
                     }
@@ -881,6 +1034,7 @@ impl Board {
         measured["handler_ms"] = self.handler_summary()?;
         Ok(
             json!({"run_id":self.run.id,"plans":self.run.plans,"paused":self.run.paused,"closed":self.run.closed,
+            "more":self.run.slots.is_some(),"slots":self.roster()?,
             "jobs":self.run.jobs,"current":current,"base":base,"tasks":rows,"questions":self.questions()?,
             "timing":measured}),
         )
@@ -905,4 +1059,16 @@ fn record_timings(record: &Value, sessions: &mut Vec<Value>) {
     if let Some(ms) = record["submission_ms"].as_f64() {
         sessions.push(json!({"submit_checks":[ms]}));
     }
+}
+
+#[test]
+fn saving_a_retained_result_is_not_process_startup() {
+    let mut record = json!({"phase":"working","phase_started_at_ms":1,"timings":{"handoff":[8.0]}});
+    let saving = Board::phase_progress(&record);
+    assert_eq!(saving["stage"], "handoff");
+    assert!(saving["stage_elapsed_ms"].is_null());
+    record["phase"] = json!("candidate");
+    let candidate = Board::phase_progress(&record);
+    assert_eq!(candidate["stage"], "candidate");
+    assert!(candidate["stage_elapsed_ms"].is_null());
 }

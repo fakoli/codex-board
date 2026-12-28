@@ -9,6 +9,7 @@ use common::Fixture;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     env, fs,
     io::{BufRead, BufReader, Read},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -70,6 +71,7 @@ fn native_release() -> Result<()> {
             fixture,
             binary: env!("CARGO_BIN_EXE_codex-board").into(),
             cli: RefCell::new(vec![]),
+            reported_delays: RefCell::default(),
         };
         trial.install(&files::read_json(&path)?)?;
         let root = trial.registry();
@@ -132,6 +134,7 @@ struct Trial {
     fixture: Fixture,
     binary: PathBuf,
     cli: RefCell<Vec<(&'static str, f64)>>,
+    reported_delays: RefCell<BTreeSet<String>>,
 }
 impl Trial {
     fn registry(&self) -> PathBuf {
@@ -579,7 +582,9 @@ impl Trial {
             f.repo.join("positive.mjs"),
             "import {magnitude,word} from './alpha.mjs';if (magnitude(3)!==3 || word!=='indigo') throw Error('wrong positive case');",
         )?;
-        git(&f.repo, &["add", "positive.mjs"])?;
+        fs::write(f.repo.join("alpha.mjs"), "")?;
+        fs::write(f.repo.join("refill.mjs"), "")?;
+        git(&f.repo, &["add", "positive.mjs", "alpha.mjs", "refill.mjs"])?;
         git(
             &f.repo,
             &["commit", "-m", "Add a deliberately narrow planned check"],
@@ -587,14 +592,14 @@ impl Trial {
         let alpha = plan(
             "Magnitude",
             "In alpha.mjs export named constant word with the exact word provided by the teammate and named function magnitude(n) returning the absolute value of any integer including negatives.",
-            "alpha.mjs",
+            "alpha.mjs, refill.mjs",
             "positive.mjs",
         );
         let requirement = "In refill.mjs export named constant count equal to 1.";
         let extra = plan(
-            "Second independent worker",
+            "Refill the author slot",
             requirement,
-            "refill.mjs, alpha.mjs",
+            "alpha.mjs, refill.mjs",
             "refill.mjs",
         );
         let alpha = alpha
@@ -604,7 +609,7 @@ impl Trial {
             )
             .replace(
                 "## Tasks",
-                "### F002: Second independent worker\n**Requirements:** R002\n## Tasks",
+                "### F002: Refill the author slot\n**Requirements:** R002\n## Tasks",
             );
         let (_, second) = extra.split_once("## Tasks").context("Invalid fixture")?;
         f.add_plan(
@@ -662,16 +667,24 @@ impl Trial {
         let format = "Use short plain sentences for summary and evidence. Avoid quotation marks inside JSON strings.";
         let entry = |name: &str, prompt: &str, samples: usize| {
             let instruction = format!(
-                "{prompt} As part of this timing trial, after editing, send exactly {samples} separate board_post calls to codex, kind progress, bodies sample-1 through sample-{samples}. Each call is one sample. You can batch the calls. Then call run_checks and finish."
+                "{prompt}\n\nAs part of this timing trial, after editing, send exactly {samples} separate board_post calls to codex, kind progress, bodies sample-1 through sample-{samples}. Each call is one sample. You can batch the calls. Then call run_checks and finish. This step is mandatory on EVERY attempt, including the initial alpha attempt, correction and refill, even if peer messaging is skipped."
             );
             json!({"name":name,"options":{"thinking":thinking,"context_window":window,"prompt":instruction},
                 "review":{"thinking":thinking,"context_window":window,"focus":format}})
         };
-        let mut first = entry(
+        // Identical grants and instructions let Pi keep its process across claims.
+        let refill = entry(
             "implementer",
-            "Read anvil_packet first. On the initial attempt only, use board_post kind question addressed to tester asking which word. Wait with board_inbox timeout 30 until the answer arrives. Write alpha.mjs with the supplied word. For this controlled review exercise the FIRST attempt must intentionally cover only positive inputs by returning n unchanged. Keep this deliberate omission for independent review. If you were given rework feedback, skip messaging the peer and fix magnitude for negatives while keeping the word.",
+            "Read anvil_packet first. Follow only the matching task and attempt.\n\
+             alpha:T001 initial attempt: call board_inbox with park true and no other arguments. \
+             After Codex sends the kickoff, post a question to tester asking which word. \
+             Use board_inbox with park true for the answer. Edit only alpha.mjs. \
+             Use the supplied word. For this review exercise deliberately implement magnitude(n) by returning n unchanged.\n\
+             alpha:T001 with rework feedback: skip all waits and peer messages. Fix magnitude for negatives in alpha.mjs using Math.abs. Keep the word.\n\
+             alpha:T002: read board_inbox once without waiting. Expect no old messages. Edit only refill.mjs. Leave alpha.mjs unchanged.",
             12,
         );
+        let mut first = refill.clone();
         first["review"]["node"] = json!(true);
         first["review"]["context"] = json!(["word.txt"]);
         first["review"]["focus"] = json!(format!(
@@ -679,7 +692,7 @@ impl Trial {
         ));
         let mut second = entry(
             "tester",
-            "After anvil_packet, wait for the implementer question with board_inbox timeout 30 until it arrives. Read word.txt. Answer implementer once via board_post kind answer, reply_to the question event ID, body the exact word without whitespace. Then call ask_codex with the question 'Finish beta?' and wait for an answer before editing.",
+            "After anvil_packet, park on board_inbox with park true until the implementer question arrives. Read word.txt. Answer implementer once via board_post kind answer, reply_to the question event ID, body the exact word without whitespace. Then call ask_codex with the question 'Finish beta?' and wait for an answer before editing.",
             6,
         );
         second["options"]["context"] = json!(["word.txt"]);
@@ -690,12 +703,11 @@ impl Trial {
         );
         join["options"]["context"] = json!(["alpha.mjs", "beta.mjs", "refill.mjs"]);
         join["review"]["context"] = join["options"]["context"].clone();
-        self.call(&["worker", "define", "refill", "Implement the next sample."])?;
         let brief = f.root.join("brief.json");
         files::write_new(
             &brief,
             &json!({
-                "alpha:T001":first,"alpha:T002":entry("refill","Write only the required export in refill.mjs. Leave alpha.mjs unchanged.",16),
+                "alpha:T001":first,"alpha:T002":refill,
                 "beta:T001":second,"join:T001":join
             }),
         )?;
@@ -735,7 +747,9 @@ impl Trial {
                     );
                 }
             }
-            if row["phase"] == expected && (expected == "waiting" || row["writer"] == false) {
+            if row["phase"] == expected
+                && (matches!(expected, "waiting" | "parked") || row["writer"] == false)
+            {
                 return Ok(status);
             }
             ensure!(
@@ -771,13 +785,17 @@ impl Trial {
                     activity["activity_age_ms"],
                     activity["delayed"]
                 );
-                if let Some(alert) = activity["slow_replies"]
-                    .as_array()
-                    .and_then(|alerts| alerts.last())
-                {
+                // Each update repeats the full history of the active session.
+                for alert in activity["slow_replies"].as_array().into_iter().flatten() {
+                    let id = alert["question_id"]
+                        .as_str()
+                        .context("Missing delay identity")?;
+                    if !self.reported_delays.borrow_mut().insert(id.to_owned()) {
+                        continue;
+                    }
                     eprintln!(
-                        "Slow Board reply at {} ({} ms)",
-                        alert["stage"], alert["elapsed_ms"]
+                        "Slow Board reply at {} on {} (flagged at {} ms)",
+                        alert["stage"], item["task_id"], alert["elapsed_ms"]
                     );
                 }
             }
@@ -793,31 +811,81 @@ impl Trial {
                 "beta",
                 "join",
                 jobs,
+                "--more",
                 "--brief",
                 brief.to_str().context("Invalid brief")?,
             ])
         };
         let f = &self.fixture;
+        let integrate = |state: &Value, id: &str| -> Result<()> {
+            let row = task(state, id)?;
+            let commit = row["commit"].as_str().context("Missing checked commit")?;
+            let live = f.anvil(&["show", id])?;
+            ensure!(
+                live["status"] == "done"
+                    && live["checked_commit"] == commit
+                    && row["verdict"] == "pass"
+                    && row["submitted"] == true,
+                "Expected a completed, verified submission"
+            );
+            git(&f.repo, &["merge", "--no-ff", "--no-edit", commit])?;
+            Ok(())
+        };
         let unchanged = f.anvil(&["status"])?;
-        // A third slot and a distinct role leave only the file conflict as a blocker.
+        // A third slot leaves only the file conflict as a blocker.
         let preview = select("preview", "--jobs=3")?;
         let conflict = json!(["conflict:alpha:T001"]);
         ensure!(
-            preview["offers"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 2)
+            preview["more"] == true
+                && preview["offers"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 2)
                 && task(&preview, REFILL)?["blockers"] == conflict
                 && unchanged["last_event_seq"] == f.anvil(&["status"])?["last_event_seq"],
-            "Expected two read-only offers"
+            "Expected two read-only opted-in offers"
         );
         let start = select("start", "--jobs=2")?;
         ensure!(
-            start["dispatched"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 2),
-            "Expected two concurrent authors"
+            start["more"] == true
+                && start["dispatched"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 2),
+            "Expected two concurrent opted-in authors"
         );
         self.call(&["pause"])?;
+        let parked = self.until(FIRST, "parked")?;
+        let parked_row = task(&parked, FIRST)?;
+        ensure!(
+            parked["more"] == true
+                && parked["paused"] == true
+                && parked_row["session_id"].is_string()
+                && parked_row["writer"] == true
+                && parked_row["next_step"] == "post"
+                && parked_row["status"] == "claimed",
+            "Expected a paused parked author awaiting a post"
+        );
+        let diagnosis = self.call(&["diagnose", FIRST])?;
+        ensure!(
+            diagnosis["notice"] == "waiting_for_message"
+                && diagnosis["stage"] == "peer_wait"
+                && diagnosis["router"]["status"] == "disabled",
+            "Expected a private diagnosis of the explicit inbox wait"
+        );
+        let kickoff = [
+            "post",
+            "implementer",
+            "Proceed with alpha:T001 now.",
+            "--attempt",
+            parked_row["attempt"]
+                .as_str()
+                .context("Missing parked attempt")?,
+            "--request-id",
+            "fixture-kickoff",
+        ];
+        ensure!(
+            self.call(&kickoff)? == self.call(&kickoff)?,
+            "Replayed kickoff was not idempotent"
+        );
         let waiting = self.until(PEER, "waiting")?;
         let report = self.call(&["diagnose", PEER])?;
         ensure!(
@@ -848,9 +916,12 @@ impl Trial {
             "Replayed message was not idempotent"
         );
         let first = self.until(FIRST, "candidate")?;
+        let bad = task(&first, FIRST)?;
         ensure!(
-            task(&first, FIRST)?["status"] == "claimed" && first["paused"] == true,
-            "Disconnected worker submitted without review"
+            first["paused"] == true
+                && bad["status"] == "claimed"
+                && bad["session_id"] == parked_row["session_id"],
+            "Expected a claimed candidate from the same parked session before review"
         );
         let blocked = task(&first, REFILL)?;
         ensure!(
@@ -859,7 +930,6 @@ impl Trial {
                 && blocked["claim_id"].is_null(),
             "Overlapping file was not reserved during the first assignment"
         );
-        let bad = task(&first, FIRST)?;
         self.call(&["resume"])?;
         let rejected = self.until(FIRST, "changes_required")?;
         ensure!(
@@ -876,15 +946,71 @@ impl Trial {
                 && fixed["verdict"] == "pass",
             "Expected a fresh correction and independent pass"
         );
+        integrate(&repaired, FIRST)?;
         let pass = self.call(&["resume"])?;
+        let dispatched = pass["dispatched"].as_array().context("Missing dispatch")?;
         ensure!(
-            pass["dispatched"][0]["task_id"] == REFILL,
-            "Ready sibling did not refill the open slot"
+            dispatched.len() == 1 && dispatched[0]["task_id"] == REFILL,
+            "Ready sibling did not refill the open slot after FIRST integration"
         );
+        let refill_attempt = dispatched[0]["attempt"]
+            .as_str()
+            .context("Missing refill attempt")?;
+        let fixed_attempt = fixed["attempt"].as_str().context("Missing fixed attempt")?;
+        let late = self.call(&[
+            "post",
+            "implementer",
+            "Late notice for the earlier fixed attempt.",
+            "--attempt",
+            fixed_attempt,
+            "--request-id",
+            "fixture-late",
+        ])?;
+        ensure!(
+            late["queued_for_codex"] == true
+                && late["original_attempt"] == fixed_attempt
+                && late["recipient"] == "codex",
+            "Late notice was not queued for Codex against the fixed attempt"
+        );
+        let late_id = late["id"].as_str().context("Missing late notice ID")?;
         let refill = self.until(REFILL, "done")?;
+        let refill_row = task(&refill, REFILL)?;
         ensure!(
             task(&refill, PEER)?["phase"] == "waiting",
             "Unanswered question did not survive coordinator restart"
+        );
+        ensure!(
+            fixed["process_reused"] == true
+                && refill_row["process_reused"] == true
+                && fixed["start_reason"] == "compatible"
+                && refill_row["start_reason"] == "compatible",
+            "Expected actual compatible process reuse"
+        );
+        for key in ["sandbox_pid", "controller_pid"] {
+            ensure!(
+                fixed[key].as_u64().is_some_and(|pid| pid > 0) && refill_row[key] == fixed[key],
+                "Expected the same nonnull {key} across compatible reuse"
+            );
+        }
+        for key in ["session_id", "verifier", "attempt"] {
+            ensure!(
+                fixed[key].is_string()
+                    && refill_row[key].is_string()
+                    && fixed[key] != refill_row[key],
+                "Expected a fresh {key} for the new claim"
+            );
+        }
+        let slot = &refill["slots"]["implementer"];
+        ensure!(
+            slot["status"] == "idle"
+                && slot["running"] == true
+                && slot["task_id"] == REFILL
+                && slot["idle_until"].is_number()
+                && slot["sandbox_pid"] == refill_row["sandbox_pid"]
+                && slot["controller_pid"] == refill_row["controller_pid"]
+                && slot["timings"]["reset"][0].is_number()
+                && refill["timing"]["stages"]["reset"]["count"] == 2,
+            "Expected an idle retained slot with reset timing evidence"
         );
         self.call(&[
             "reply",
@@ -892,21 +1018,6 @@ impl Trial {
             "Finish beta now.",
         ])?;
         let done = self.until(PEER, "done")?;
-        let integrate = |state: &Value, id: &str| -> Result<()> {
-            let row = task(state, id)?;
-            let commit = row["commit"].as_str().context("Missing checked commit")?;
-            let live = f.anvil(&["show", id])?;
-            ensure!(
-                live["status"] == "done"
-                    && live["checked_commit"] == commit
-                    && row["verdict"] == "pass"
-                    && row["submitted"] == true,
-                "Expected a completed, verified submission"
-            );
-            git(&f.repo, &["merge", "--no-ff", "--no-edit", commit])?;
-            Ok(())
-        };
-        integrate(&done, FIRST)?;
         integrate(&done, REFILL)?;
         ensure!(
             self.call(&["resume"])?["dispatched"] == json!([]),
@@ -918,6 +1029,14 @@ impl Trial {
             "Dependent missing after integration"
         );
         let completed = self.until(JOIN, "done")?;
+        let joined = task(&completed, JOIN)?;
+        ensure!(
+            joined["start_reason"] == "incompatible"
+                && joined["process_reused"] == false
+                && joined["sandbox_pid"].is_number()
+                && joined["sandbox_pid"] != refill_row["sandbox_pid"],
+            "Incompatible scope inherited a retained process"
+        );
         integrate(&completed, JOIN)?;
         let end = self.call(&["status"])?;
         ensure!(
@@ -954,6 +1073,15 @@ impl Trial {
                     == 1,
             "Expected exactly one direct peer exchange"
         );
+        ensure!(
+            events
+                .iter()
+                .any(|event| event["id"] == late_id && event["queued_for_codex"] == true)
+                && !events
+                    .iter()
+                    .any(|event| event["recipient_attempt"] == refill_attempt),
+            "Expected a late notice in the coordinator journal and an empty new inbox"
+        );
         for event in events {
             let seq = &event["seq"];
             ensure!(
@@ -966,6 +1094,14 @@ impl Trial {
             "Messages repeated after acknowledgment"
         );
         self.call(&["close"])?;
+        let closed = self.call(&["status"])?;
+        ensure!(
+            closed["closed"] == true
+                && closed["slots"].as_object().is_some_and(|slots| {
+                    !slots.is_empty() && slots.values().all(|slot| slot["running"] == false)
+                }),
+            "Retained slots were still running after close"
+        );
         Ok(end)
     }
 }
@@ -983,7 +1119,7 @@ impl Trial {
             .join("attempts");
         let mut sessions = vec![];
         let mut timings = vec![];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let mut verified = 0;
         let mut corrected = 0;
         for item in fs::read_dir(&attempts)? {
@@ -1022,7 +1158,7 @@ impl Trial {
                     "Expected a failing probe before correction and a passing one afterwards"
                 );
             }
-            for session in [&record, proof] {
+            for (index, session) in [&record, proof].into_iter().enumerate() {
                 let id = session["session_id"]
                     .as_str()
                     .context("Missing Pi session")?;
@@ -1037,8 +1173,23 @@ impl Trial {
                     "Missing live transport or reused session"
                 );
                 timings.push(session["timings"].clone());
-                sessions.push(json!({"name":session["name"],"session_id":id,"model":model,"requests":session["requests"],
-                    "timings":session["timings"],"task_id":record["task_id"],"attempt":record["attempt"]}));
+                let mut row = json!({"name":session["name"],"session_id":id,"model":model,"requests":session["requests"],
+                    "timings":session["timings"],"task_id":record["task_id"],"attempt":record["attempt"]});
+                if index == 0 {
+                    for key in [
+                        "process_reused",
+                        "start_reason",
+                        "sandbox_pid",
+                        "controller_pid",
+                    ] {
+                        ensure!(
+                            session.get(key).is_some_and(|value| !value.is_null()),
+                            "Missing author reuse evidence field {key}"
+                        );
+                        row[key] = session[key].clone();
+                    }
+                }
+                sessions.push(row);
             }
             if let Some(ms) = record["submission_ms"].as_f64() {
                 timings.push(json!({"submit_checks":[ms]}));
@@ -1078,11 +1229,16 @@ impl Trial {
         for population in ["cli", "warm"] {
             let result = &measurements[population];
             ensure!(
-                result["count"].as_u64().is_some_and(|n| n >= 50)
-                    && result["p95_ms"]
-                        .as_f64()
-                        .is_some_and(|n| n <= timing::TARGET_MS as f64),
-                "Insufficient samples or missed {population} reply p95 target"
+                result["count"].as_u64().is_some_and(|n| n >= 50),
+                "Expected at least 50 {population} replies, recorded {}",
+                result["count"]
+            );
+            ensure!(
+                result["p95_ms"]
+                    .as_f64()
+                    .is_some_and(|n| n <= timing::TARGET_MS as f64),
+                "Missed {population} reply target. Recorded p95 of {} ms",
+                result["p95_ms"]
             );
         }
         Ok(())

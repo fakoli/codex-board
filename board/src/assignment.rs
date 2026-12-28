@@ -379,10 +379,14 @@ fn post(
     } else {
         Some(text(args, "reply_to")?)
     };
-    let event = match journal.post(
+    let target = args
+        .get("attempt")
+        .map(|_| text(args, "attempt"))
+        .transpose()?;
+    let event = match journal.post_to(
         name,
         attempt,
-        to,
+        (to, target),
         kind,
         text(args, "body")?,
         request_id,
@@ -392,7 +396,11 @@ fn post(
         Err(error) => return Ok(format!("Error: {error}")),
     };
     let id = text(&event, "id")?;
-    if kind == "question" {
+    if event["queued_for_codex"] == true {
+        Ok(format!(
+            "The attempt ended. Codex received the message for {to} (event {id})."
+        ))
+    } else if kind == "question" {
         Ok(format!(
             "Posted question {id} to {to}. Use board_inbox to receive the answer."
         ))
@@ -407,7 +415,18 @@ fn inbox(
     attempt: &str,
     args: &Value,
     cursor: &Value,
+    delivered_answers: &BTreeSet<u64>,
+    validate_claim: impl Fn() -> Result<()>,
 ) -> Result<(String, u64)> {
+    let park = args
+        .get("park")
+        .unwrap_or(&Value::Bool(false))
+        .as_bool()
+        .context("Invalid park flag")?;
+    ensure!(
+        !park || (args.get("after").is_none() && args.get("timeout").is_none()),
+        "Omit after and timeout when parking"
+    );
     let mut position = args
         .get("after")
         .unwrap_or(cursor)
@@ -425,19 +444,29 @@ fn inbox(
             name,
             attempt,
             position,
-            deadline.saturating_duration_since(Instant::now()),
+            if park {
+                Duration::from_secs(4)
+            } else {
+                deadline.saturating_duration_since(Instant::now())
+            },
         )?;
+        if park {
+            validate_claim()?;
+        }
         let mut incoming = vec![];
         for row in &rows {
             position = row["seq"].as_u64().context("Missing journal sequence")?;
-            if row["recipient"] == name {
+            // Suppress only answers already delivered by blocking ask_codex.
+            if row["recipient"] == name && !delivered_answers.contains(&position) {
                 incoming.push(fields(
                     row,
                     &[
                         "seq",
                         "id",
                         "sender",
+                        "attempt",
                         "recipient",
+                        "recipient_attempt",
                         "kind",
                         "body",
                         "reply_to",
@@ -449,8 +478,11 @@ fn inbox(
                 }
             }
         }
-        if rows.is_empty() || !incoming.is_empty() {
-            return Ok((serde_json::to_string(&incoming)?, position));
+        if (rows.is_empty() && !park) || !incoming.is_empty() {
+            return Ok((
+                serde_json::to_string(&incoming)?,
+                position.max(cursor.as_u64().context("Invalid saved cursor")?),
+            ));
         }
     }
 }
@@ -460,6 +492,7 @@ fn ask(
     assignment: &mut Value,
     question: &str,
     request_id: &str,
+    delivered_answers: &mut BTreeSet<u64>,
     save: &impl Fn(&Value) -> Result<()>,
 ) -> Result<String> {
     let name = text(assignment, "name")?.to_owned();
@@ -475,6 +508,7 @@ fn ask(
         for row in journal.wait(&name, &attempt, position, Duration::from_secs(5))? {
             position = row["seq"].as_u64().context("Missing journal sequence")?;
             if row["kind"] == "answer" && row["reply_to"] == event["id"] {
+                delivered_answers.insert(position);
                 assignment["phase"] = json!("working");
                 assignment
                     .as_object_mut()
@@ -494,17 +528,17 @@ fn instructions(journal: &Journal, assignment: &Value, tools: &[String]) -> Resu
     let participants = journal.participants()?;
     let peers = participants
         .iter()
-        .filter_map(|participant| participant["name"].as_str())
-        .filter(|peer| *peer != "codex" && *peer != name)
-        .collect::<Vec<_>>();
+        .filter(|peer| peer["name"] != "codex" && peer["name"] != name)
+        .map(|peer| json!({"name":peer["name"],"attempt":peer["attempt"]}))
+        .collect::<Value>();
     let mut message = format!(
-        "You are {name} on {task}. Call anvil_packet first for the approved work.\nEdit only {writes}. Use run_checks after your last edit. Correct failures before finishing.\nEnd with a concise handoff.\nActive peers: {peers:?}."
+        "You are {name} on {task}. Call anvil_packet first for the approved work.\nEdit only {writes}. Use run_checks after your last edit. Correct failures before finishing.\nEnd with a concise handoff.\nActive peers: {peers}."
     );
     for tool in tools {
         match tool.as_str() {
             "ask_codex" => message.push_str(" Use ask_codex for a blocking decision."),
-            "board_inbox" => message.push_str(" Read addressed messages via board_inbox."),
-            "board_post" => message.push_str(" Use board_post to send a question or to answer with reply_to set to its event ID."),
+            "board_inbox" => message.push_str(" Read messages via board_inbox. Set park to true only when you need to wait for a message."),
+            "board_post" => message.push_str(" Use board_post with the recipient attempt for a reassigned name. Answer with reply_to set to the question event ID."),
             _ => (),
         }
     }
@@ -520,6 +554,7 @@ pub fn author(
     anvil: &Anvil,
     journal: &Journal,
     root: &Path,
+    slot: Option<&Path>,
     assignment: &mut Value,
     save: impl Fn(&Value) -> Result<()>,
 ) -> Result<()> {
@@ -570,11 +605,32 @@ pub fn author(
     }
     options["name"] = json!(name);
     options["write"] = json!(writes);
-    options["fresh"] = json!(true);
     options["tools"] = json!(tools);
     options["revision"] = json!((!context.is_empty()).then_some(&head));
     options["context"] = json!(context);
-    let profile = profiles::bind(root, &tree, &options)?;
+    let profile = if let Some(run) = slot {
+        let folder = profiles::directory(root, run, &name)?;
+        let prior = if folder.join("profile.json").try_exists()? {
+            Some(workers::snapshot(&folder)?)
+        } else {
+            None
+        };
+        let profile = profiles::bind_slot(root, run, &tree, &options)?;
+        let reason = match prior {
+            _ if profile["previous_session"].is_string() => "compatible",
+            None => "first_use",
+            Some(state) if state["reason"] == "idle_timeout" => "idle_timeout",
+            Some(state) if state["reason"] == "explicit_close" => "released",
+            Some(state) if state["running"] == true => "incompatible",
+            _ => "restart",
+        };
+        assignment["start_reason"] = json!(reason);
+        assignment["previous_session"] = profile["previous_session"].clone();
+        profile
+    } else {
+        options["fresh"] = json!(true);
+        profiles::bind(root, &tree, &options)?
+    };
     let mut expected = serde_json::from_value(profile["source_hashes"].clone())
         .context("Invalid source hashes")?;
     for key in ["scope", "model", "tools", "writable_paths", "context"] {
@@ -587,6 +643,12 @@ pub fn author(
     author_packet["likely_files"] = packet["likely_files"].clone();
     let mut received = false;
     let mut checked = Value::Null;
+    let mut delivered_answers = BTreeSet::new();
+    let current = anvil.current(&lease)?;
+    ensure!(
+        current["head_commit"] == head && current["dirty_paths"] == json!([]),
+        "Claim inputs changed while staging. Reconcile before dispatch."
+    );
     let result = workers::converse(root, &profile, &message, |question, state| {
         if assignment.get("session_id").is_none() {
             assignment["session_id"] = state["session_id"].clone();
@@ -602,6 +664,7 @@ pub fn author(
             files::digest(format!("{attempt}:{}", text(question, "request_id")?).as_bytes());
         match tool {
             "anvil_packet" => {
+                anvil.current(&lease)?;
                 received = true;
                 Ok(author_packet.to_string())
             }
@@ -610,17 +673,25 @@ pub fn author(
                 assignment,
                 text(args, "question")?,
                 &request_id,
+                &mut delivered_answers,
                 &save,
             ),
             "board_post" => post(journal, &name, &attempt, args, &request_id),
             "board_inbox" => {
+                if args["park"] == true {
+                    assignment["phase"] = json!("parked");
+                    save(assignment)?;
+                }
                 let (reply, cursor) = inbox(
                     journal,
                     &name,
                     &attempt,
                     args,
                     assignment.get("board_after").unwrap_or(&json!(0)),
+                    &delivered_answers,
+                    || anvil.current(&lease).map(|_| ()),
                 )?;
+                assignment["phase"] = json!("working");
                 assignment["board_after"] = json!(cursor);
                 save(assignment)?;
                 Ok(reply)
@@ -662,6 +733,14 @@ pub fn author(
         "timings",
     ] {
         assignment[key] = result.get(key).context("Incomplete worker result")?.clone();
+    }
+    if slot.is_some() {
+        for key in ["process_reused", "sandbox_pid", "controller_pid"] {
+            assignment[key] = result
+                .get(key)
+                .context("Missing author slot evidence")?
+                .clone();
+        }
     }
     save(assignment)?;
     let summary: String = result["result"]

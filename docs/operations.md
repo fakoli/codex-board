@@ -27,6 +27,17 @@ Start only the selected plans. Keep one active coordinator per project.
 ready assignments, verification and submission. A free slot can take new work
 while unrelated workers continue.
 
+By default each author closes on handoff. For related work, opt in to
+keeping named authors available for this run. Check `more` in the preview
+and use the same flag on `start`.
+
+```sh
+"$board" preview api client --jobs 2 --more
+"$board" start api client --jobs 2 --more
+```
+
+`resume` honors the original selection. `close` releases retained processes.
+
 ## Choose a worker and verifier
 
 Inspect `worker roles` and `worker list --all`. Each active assignment needs
@@ -78,19 +89,10 @@ leaves its changes there and takes no Anvil claim. Use the plan workflow
 above for implementation, independent verification and submission.
 
 Pass multiple bound name and message pairs to run workers concurrently.
-By default each session closes when its work finishes. Use `worker run --more`
-only when you expect a follow-up.
-
-The five-minute idle timer starts after a run with `--more` finishes.
-Starting another turn clears it. A long model response, a running check or
-an unanswered question can outlast five minutes. Even a silent worker stays
-active while it works. Another completed turn with `--more` starts a full
-new interval. Checking status leaves the deadline unchanged.
-
-Set `--idle-seconds` when defining or binding a worker to change the interval.
-Close a retained session early with `worker close NAME SESSION_ID`. After
-expiry the next run starts a fresh conversation with the same role and
-workspace. Use `worker bind --fresh` with the complete new scope to replace
+Direct sessions close when work finishes. Use `worker run --more` for a
+follow-up in the same conversation. Close it with `worker close NAME SESSION_ID`.
+After expiry, the next direct run opens a fresh conversation in the same role
+and workspace. Use `worker bind --fresh` with the complete new scope to replace
 a stopped binding and keep the prior files.
 
 Use `worker show NAME` to inspect a direct question or session ID. For a
@@ -99,6 +101,21 @@ direct worker, use `worker reply NAME QUESTION_ID BODY`. The session commands
 ID. Use `worker history NAME` for closure reasons and `worker last NAME` for
 the last successful handoff. Keep these results private.
 
+### Retain author slots across claims
+
+With `start --more`, two tasks assigned the same name in the same project
+and run can share one Pi process. The role, prompt, model, tools, file grants
+and staged files must match. Board starts a new process for incompatible
+inputs. Every claim opens an empty conversation with a new ID. Each candidate
+gets a fresh, independent verifier.
+
+The five-minute idle timer starts after a retained turn or handoff. Set
+`--idle-seconds` on the role definition to change the 300-second default.
+A direct binding can also set its own interval. An accepted turn clears the
+deadline. Model requests, tool calls, unanswered questions and parked inboxes
+can run longer than five minutes. Reading status never extends the interval.
+Board can release an idle author sooner to free a place under `--jobs`.
+
 ## Follow and recover a run
 
 | Command | When to use it |
@@ -106,12 +123,32 @@ the last successful handoff. Keep these results private.
 | `status` | Inspect owners, phases, blockers, unanswered questions and next steps. |
 | `messages --after 12` | Read events after the last sequence you saw. |
 | `reply QUESTION_ID BODY` | Answer the current question. Use `ack SEQ` after reading an event. |
-| `post NAME BODY --request-id ID` | Send a targeted message. Reuse the request ID for a retry. |
+| `post NAME BODY --attempt ATTEMPT --request-id ID` | Send a targeted message. Reuse the request ID for a retry. |
 | `wait --timeout 5` | Wait briefly for a change. Give feedback every five seconds. |
 | `pause` | Stop new dispatch while active phases finish. |
 | `resume` | Advance one pass after checking the current state. |
 | `retry api:T001 --feedback "Cover invalid inputs"` | Return requested changes to the author for correction. |
 | `reverify api:T001` | Repeat an independent review after its blocker is resolved. |
+
+In `status`, look at `tasks` for each assignment's `phase` and `next_step`.
+For a retained author, check `slots.NAME.status` separately. The process can
+be idle while its candidate is being verified. `reason` explains a start or
+closure. Look for `process_reused` and `timings` once the session starts.
+An idle slot shows its deadline in `idle_until`.
+
+When an author calls `board_inbox({"park":true})`, the task shows `parked`.
+Copy its `attempt` from the task or slot into the command below. An explicit
+attempt is required after the name has been reassigned.
+
+```sh
+"$board" post implementer "The sample is ready" --attempt ATTEMPT --request-id sample-1
+```
+
+A matching post wakes the same author once. A pending decision still needs
+`reply QUESTION_ID BODY`. A peer answers with `reply_to` set to the question
+ID. After handoff, look in `messages` for `queued_for_codex` and
+`original_attempt`. The next claim never receives that message. A post alone
+cannot start work, retry a claim or authorize submission.
 
 Flag any Board reply over 100 ms immediately with the affected stage. Keep
 work running. Report startup, model time, checks and deliberate waits separately.
@@ -138,6 +175,10 @@ submit. Confirm completion in Anvil. The owner reviews and integrates the
 change separately. Dependent work waits until the prerequisite code is on
 its actual base. Use `close` once the run has settled.
 
+If `reason` is `idle_timeout`, the name and evidence remain available.
+Compare `status` with Anvil. Use `resume` for ready work or `close` if done.
+The next claim uses a new Pi process and the newly approved workspace.
+
 ## Diagnose a slow worker
 
 ```sh
@@ -146,7 +187,8 @@ its actual base. Use `close` once the run has settled.
 ```
 
 Use a qualified task ID for plan work and a name for a direct worker. Check
-`phase`, `stage`, `stage_elapsed_ms` and `last_activity`. Compare
+`phase`, `stage`, `stage_elapsed_ms` and `last_activity`. On a parked task,
+`waiting_for_message` means the author is waiting for a targeted post. Compare
 `activity_age_ms` with `heartbeat_age_ms`. A heartbeat proves the controller
 is reporting, even when Pi is waiting. Follow `notice` and `guidance`. Preserve
 the assignment, model and evidence. Use `wait --timeout 2` between plan updates

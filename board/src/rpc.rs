@@ -132,6 +132,31 @@ pub(crate) fn workspace_hashes(
     Ok(hashes)
 }
 
+pub(crate) fn matching_inputs(
+    directory: &Path,
+    profile: &Value,
+    expected: &Value,
+) -> Result<Option<BTreeMap<String, String>>> {
+    use std::os::unix::fs::MetadataExt;
+    let hashes = workspace_hashes(directory, profile)?;
+    if json!(hashes) != *expected {
+        return Ok(None);
+    }
+    let workspace = directory.join(profile["scope"].as_str().context("Missing worker scope")?);
+    let executables = profiles::scope_files(&profile["executables"])?;
+    for path in hashes.keys() {
+        let expected_mode = if executables.contains(path) {
+            0o700
+        } else {
+            0o600
+        };
+        if workspace.join(path).symlink_metadata()?.mode() & 0o7777 != expected_mode {
+            return Ok(None);
+        }
+    }
+    Ok(Some(hashes))
+}
+
 pub(crate) fn changes(
     profile: &Value,
     before: &BTreeMap<String, String>,

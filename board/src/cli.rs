@@ -64,6 +64,9 @@ struct Selection {
     /// Owner-only JSON outside the project, keyed by qualified task ID
     #[arg(long)]
     brief: Option<PathBuf>,
+    /// Keep compatible Pi authors idle between claims. Each claim starts a fresh chat.
+    #[arg(long)]
+    more: bool,
 }
 
 #[derive(Subcommand)]
@@ -110,10 +113,13 @@ enum Command {
     },
     /// Answer one pending question addressed to Codex
     Reply { question_id: String, body: String },
-    /// Send a message to a current participant
+    /// Send a message to an author. Late messages stay with Codex.
     Post {
         name: String,
         body: String,
+        /// Recipient attempt from status. Required once a name has been reassigned.
+        #[arg(long)]
+        attempt: Option<String>,
         #[arg(long)]
         request_id: Option<String>,
     },
@@ -226,11 +232,19 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
                 )?;
                 view["workers"] = dispatch::grants(&root, &assignments)?;
             }
+            view["more"] = json!(selection.more);
             Ok(view)
         }
         Start(selection) => {
             let settings = brief(&repo, selection.brief.as_deref())?;
-            Board::start(&root, &repo, selection.plans, selection.jobs, settings)
+            Board::start(
+                &root,
+                &repo,
+                selection.plans,
+                selection.jobs,
+                settings,
+                selection.more,
+            )
         }
         command => {
             let Some(board) = Board::current(&root, &repo)? else {
@@ -248,8 +262,9 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
                 Post {
                     name,
                     body,
+                    attempt,
                     request_id,
-                } => board.post(&name, &body, request_id),
+                } => board.post(&name, attempt.as_deref(), &body, request_id),
                 Reply { question_id, body } => board.reply(&question_id, &body),
                 Pause => board.pause(),
                 Resume => board.advance(None),
@@ -783,6 +798,8 @@ mod diagnostics {
         let quiet = state["delayed"] == true || late;
         let action = if late {
             "Heartbeat overdue. Check the controller and preserve the assignment."
+        } else if phase == "parked" {
+            "Waiting for a message. Use post with the name and --attempt from status."
         } else {
             guidance(stage, &router, quiet)
         };
@@ -790,6 +807,8 @@ mod diagnostics {
         let elapsed = state["stage_elapsed_ms"].as_u64().unwrap_or(0);
         report["notice"] = json!(if late {
             Some("heartbeat_overdue")
+        } else if phase == "parked" {
+            Some("waiting_for_message")
         } else if timing::automatic(stage) && elapsed > timing::TARGET_MS {
             Some("slow_board_reply")
         } else if matches!(stage, "ask_codex" | "peer_wait") {

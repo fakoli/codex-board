@@ -131,7 +131,11 @@ test("all granted custom tools share the BOARD protocol and return nonempty text
     ["board_inbox", {}],
     ["board_inbox", { after: 0, timeout: 30 }],
     ["board_inbox", { after: Number.MAX_SAFE_INTEGER, timeout: 0 }],
+    ["board_inbox", { park: false, after: 0 }],
+    ["board_inbox", { park: true }],
+    ["board_inbox", { park: false }],
     ["board_post", { to: "codex", kind: "message", body: "hello" }],
+    ["board_post", { to: "codex", kind: "message", body: "hello", attempt: "attempt-1" }],
     ["board_post", { to: "codex", kind: "answer", body: "yes", reply_to: "q-1" }],
     ["run_checks", {}],
   ];
@@ -186,6 +190,21 @@ test("malformed custom tool input is refused before contacting the controller", 
     ["board_post", { to: "codex", kind: "message", body: "ok", reply_to: "q-1" }, /reply_to/],
     ["board_post", { to: "codex", kind: "message", body: "ok", reply_to: undefined }, /reply_to/],
     ["board_post", { to: "codex", kind: "message", body: "ok", extra: true }, /unexpected extra/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: "" }, /attempt/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: "   " }, /attempt/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: "x".repeat(65) }, /attempt.*64/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: "a\0b" }, /attempt/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: 1 }, /attempt/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: null }, /attempt/],
+    ["board_post", { to: "codex", kind: "message", body: "ok", attempt: undefined }, /attempt/],
+    ["board_inbox", { park: "true" }, /park/],
+    ["board_inbox", { park: 1 }, /park/],
+    ["board_inbox", { park: null }, /park/],
+    ["board_inbox", { park: undefined }, /park/],
+    ["board_inbox", { park: true, after: 0 }, /park/],
+    ["board_inbox", { park: true, timeout: 5 }, /park/],
+    ["board_inbox", { park: true, after: undefined }, /after|park/],
+    ["board_inbox", { park: true, timeout: undefined }, /timeout|park/],
     ["board_inbox", { after: -1 }, /after/],
     ["board_inbox", { after: "1" }, /after/],
     ["board_inbox", { after: Number.MAX_SAFE_INTEGER + 1 }, /after/],
@@ -204,6 +223,12 @@ test("malformed custom tool input is refused before contacting the controller", 
   assert.deepEqual(s.handlers.tool_call({ toolName: "ask_codex", input: { question: "" } }), NO_ARGS);
   assert.deepEqual(s.handlers.tool_call({ toolName: "run_checks", input: { command: "rm" } }), NO_ARGS);
   assert.deepEqual(s.handlers.tool_call({ toolName: "board_post", input: { to: "codex", kind: "answer", body: "ok" } }), NO_ARGS);
+  assert.deepEqual(s.handlers.tool_call({ toolName: "board_post", input: { to: "codex", kind: "message", body: "ok", attempt: " " } }), NO_ARGS);
+  assert.deepEqual(s.handlers.tool_call({ toolName: "board_inbox", input: { park: "yes" } }), NO_ARGS);
+  assert.deepEqual(s.handlers.tool_call({ toolName: "board_inbox", input: { park: true, timeout: 1 } }), NO_ARGS);
+  assert.equal(s.handlers.tool_call({ toolName: "board_inbox", input: { park: true } }), undefined);
+  assert.equal(s.handlers.tool_call({ toolName: "board_inbox", input: { after: 1, timeout: 2 } }), undefined);
+  assert.equal(s.handlers.tool_call({ toolName: "board_post", input: { to: "codex", kind: "message", body: "ok", attempt: "a-1" } }), undefined);
   assert.equal(s.handlers.tool_call({ toolName: "ask_codex", input: { question: "ok" } }), undefined);
   assert.equal(s.handlers.tool_call({ toolName: "run_checks", input: {} }), undefined);
 });

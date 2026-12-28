@@ -266,6 +266,15 @@ pub fn define(root: &Path, args: &Value) -> Result<Value> {
 }
 
 pub fn bind(root: &Path, project: &Path, args: &Value) -> Result<Value> {
+    bind_from(root, project, args, None)
+}
+
+/// The run owns a fixed sandbox. A claim's worktree supplies only the approved inputs.
+pub fn bind_slot(root: &Path, run: &Path, source: &Path, args: &Value) -> Result<Value> {
+    bind_from(root, run, args, Some(source))
+}
+
+fn bind_from(root: &Path, project: &Path, args: &Value, source: Option<&Path>) -> Result<Value> {
     let name = args["name"].as_str().context("Missing worker name")?;
     let project = canonical_project(project)?;
     let folder = directory(root, &project, name)?;
@@ -304,7 +313,8 @@ pub fn bind(root: &Path, project: &Path, args: &Value) -> Result<Value> {
         revision.is_none() || !context.is_empty(),
         "A revision requires context files"
     );
-    let (commit, files, executables) = context_files(&project, &context, &writes, revision)?;
+    let (commit, files, executables) =
+        context_files(source.unwrap_or(&project), &context, &writes, revision)?;
     profile["project"] = serde_json::to_value(&project)?;
     profile["commit"] = json!(commit);
     profile["source_hashes"] = json!(
@@ -315,15 +325,52 @@ pub fn bind(root: &Path, project: &Path, args: &Value) -> Result<Value> {
     );
 
     let folder = private_dir(&folder)?;
-    let admission = private_lock(&folder.join("admission"))?;
-    let owner = private_lock(&folder.join("owner"))?;
-    admission.lock()?;
     let path = folder.join("profile.json");
     ensure!(
         args["fresh"].is_null() || args["fresh"].is_boolean(),
         "fresh must be a boolean"
     );
-    if path.try_exists()? && args["fresh"] != true {
+    let admission = private_lock(&folder.join("admission"))?;
+    let owner = private_lock(&folder.join("owner"))?;
+    admission.lock()?;
+    if source.is_some() {
+        ensure!(
+            matches!(
+                profile["kind"].as_str(),
+                Some("implementation" | "validation")
+            ),
+            "Only authors can retain a run slot"
+        );
+        profile["slot"] = json!(true);
+        profile["executables"] = json!(executables);
+        if path.try_exists()? {
+            let current = crate::workers::snapshot_under_admission(&folder)?;
+            ensure!(current["slot"] == true, "Not a managed author slot");
+            if current["running"] == true {
+                ensure!(current["status"] == "idle", "Author slot is busy");
+                let binding = read_json(&path)?;
+                profile["scope"] = current["scope"].clone();
+                profile["workspace"] = current["workspace"].clone();
+                if args["fresh"] != true
+                    && matches_binding(&binding, &profile)
+                    && crate::rpc::matching_inputs(&folder, &binding, &profile["source_hashes"])?
+                        .is_some()
+                {
+                    profile["previous_session"] = current["session_id"].clone();
+                    return Ok(profile);
+                }
+                // Close goes through normal admission with this exact scope and session.
+                admission.unlock()?;
+                crate::workers::close_idle(root, &project, name, &current)?;
+                admission.lock()?;
+                ensure!(
+                    read_json(&path)?["scope"] == current["scope"],
+                    "Slot changed during close"
+                );
+            }
+        }
+    }
+    if source.is_none() && path.try_exists()? && args["fresh"] != true {
         let existing = read_json(&path)?;
         let scope = existing["scope"]
             .as_str()
@@ -371,6 +418,16 @@ pub fn bind(root: &Path, project: &Path, args: &Value) -> Result<Value> {
     atomic_json(&path, &profile)?;
     let _ = work.keep();
     Ok(profile)
+}
+
+/// A slot keeps its OS workspace and grants. Only the claim's input revision may advance.
+pub(crate) fn matches_binding(saved: &Value, selected: &Value) -> bool {
+    saved.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| {
+            selected.get(key) == Some(value)
+                || (saved["slot"] == true && matches!(key.as_str(), "commit" | "source_hashes"))
+        })
+    }) && saved["slot"] == selected["slot"]
 }
 
 fn git_capture(project: &Path, args: &[&str]) -> Result<Output> {
