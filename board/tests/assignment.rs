@@ -67,32 +67,39 @@ fn exercise_author(prompt: &str) -> Result<()> {
         let mut assignment = json!({"task_id":"demo:T001","name":"implementer","attempt":attempt,
             "offer":offer,"phase":"offered","options":{"prompt":prompt}});
         let phases = RefCell::new(Vec::new());
-        let result = author(&anvil, &journal, &registry, &mut assignment, |state| {
-            phases.borrow_mut().push(state["phase"].clone());
-            if state["phase"] == "waiting" {
-                journal.post(
-                    "codex",
-                    "codex",
-                    "implementer",
-                    "answer",
-                    "Yes",
-                    "reply",
-                    state["question"]["id"].as_str(),
-                )?;
-            }
-            if prompt == "external edit"
-                && state["last_checks"]["passed"] == true
-                && state.get("timings").is_none()
-            {
-                let tree = Path::new(
-                    state["lease"]["worktree_path"]
-                        .as_str()
-                        .context("worktree")?,
-                );
-                fs::write(tree.join("sample.mjs"), "concurrent work\n")?;
-            }
-            Ok(())
-        });
+        let result = author(
+            &anvil,
+            &journal,
+            &registry,
+            None,
+            &mut assignment,
+            |state| {
+                phases.borrow_mut().push(state["phase"].clone());
+                if state["phase"] == "waiting" {
+                    journal.post(
+                        "codex",
+                        "codex",
+                        "implementer",
+                        "answer",
+                        "Yes",
+                        "reply",
+                        state["question"]["id"].as_str(),
+                    )?;
+                }
+                if prompt == "external edit"
+                    && state["last_checks"]["passed"] == true
+                    && state.get("timings").is_none()
+                {
+                    let tree = Path::new(
+                        state["lease"]["worktree_path"]
+                            .as_str()
+                            .context("worktree")?,
+                    );
+                    fs::write(tree.join("sample.mjs"), "concurrent work\n")?;
+                }
+                Ok(())
+            },
+        );
         if prompt == "success" {
             result?;
         } else {
@@ -199,7 +206,7 @@ fn a_stale_offer_never_acquires_a_lease() -> Result<()> {
             let mut request =
                 json!({"task_id":"demo:T001","name":"implementer","offer":offer,"attempt":attempt});
             request["offer"][field] = value;
-            let error = author(&anvil, &journal, &fixture.root, &mut request, |_| {
+            let error = author(&anvil, &journal, &fixture.root, None, &mut request, |_| {
                 panic!("unexpected claim")
             })
             .unwrap_err();
@@ -271,12 +278,12 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
         let mut first =
             json!({"task_id":"demo:T001","name":"fixer","attempt":attempt,"offer":offer});
         journal.set_binding("fixer", "demo:T001", &attempt, 1)?;
-        author(&anvil, &journal, &registry, &mut first, |_| Ok(()))?;
+        author(&anvil, &journal, &registry, None, &mut first, |_| Ok(()))?;
         journal.retire("fixer", &attempt)?;
         journal.set_binding("fixer", "demo:T001", &retry, 1)?;
         let mut corrected = json!({"task_id":"demo:T001","name":"fixer","attempt":retry,"offer":offer,
             "lease":first["lease"],"previous_head":first["candidate"]["commit"]});
-        let error = author(&anvil, &journal, &registry, &mut corrected, |_| {
+        let error = author(&anvil, &journal, &registry, None, &mut corrected, |_| {
             panic!("missing feedback")
         })
         .unwrap_err();
@@ -288,7 +295,7 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
         ] {
             let mut tampered = corrected.clone();
             tampered["offer"][field] = value;
-            let error = author(&anvil, &journal, &registry, &mut tampered, |_| {
+            let error = author(&anvil, &journal, &registry, None, &mut tampered, |_| {
                 panic!("launched retry author")
             })
             .unwrap_err();
@@ -303,7 +310,7 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
         git(checkout, &["update-ref", "HEAD", &orphan, &original])?;
         let mut detached = corrected.clone();
         detached["previous_head"] = json!(orphan);
-        let error = author(&anvil, &journal, &registry, &mut detached, |_| {
+        let error = author(&anvil, &journal, &registry, None, &mut detached, |_| {
             panic!("invalid base")
         })
         .unwrap_err();
@@ -312,7 +319,14 @@ fn restricted_retry_uses_the_same_claim_and_corrects_the_checked_parent() -> Res
             "{error:#}"
         );
         git(checkout, &["update-ref", "HEAD", &original, &orphan])?;
-        author(&anvil, &journal, &registry, &mut corrected, |_| Ok(()))?;
+        author(
+            &anvil,
+            &journal,
+            &registry,
+            None,
+            &mut corrected,
+            |_| Ok(()),
+        )?;
         assert_eq!(corrected["lease"], first["lease"]);
         assert_ne!(corrected["session_id"], first["session_id"]);
         assert_ne!(corrected["scope"], first["scope"]);

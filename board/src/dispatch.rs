@@ -276,9 +276,14 @@ fn execute(board: &Board, record: &mut Value, stage: &str) -> Result<()> {
     let anvil = board.authority()?;
     check_roles(board, record)?;
     match stage {
-        "offered" => assignment::author(&anvil, &board.journal, &board.root, record, |current| {
-            board.save_record(current)
-        }),
+        "offered" => assignment::author(
+            &anvil,
+            &board.journal,
+            &board.root,
+            board.slot_directory(record)?,
+            record,
+            |current| board.save_record(current),
+        ),
         "verifying" => {
             let receipt = verification::verify(&anvil, &board.root, record)?;
             record["phase"] = json!(match text(&receipt, "verdict")? {

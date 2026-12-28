@@ -520,6 +520,7 @@ pub fn author(
     anvil: &Anvil,
     journal: &Journal,
     root: &Path,
+    slot: Option<&Path>,
     assignment: &mut Value,
     save: impl Fn(&Value) -> Result<()>,
 ) -> Result<()> {
@@ -570,11 +571,32 @@ pub fn author(
     }
     options["name"] = json!(name);
     options["write"] = json!(writes);
-    options["fresh"] = json!(true);
     options["tools"] = json!(tools);
     options["revision"] = json!((!context.is_empty()).then_some(&head));
     options["context"] = json!(context);
-    let profile = profiles::bind(root, &tree, &options)?;
+    let profile = if let Some(run) = slot {
+        let folder = profiles::directory(root, run, &name)?;
+        let prior = if folder.join("profile.json").try_exists()? {
+            Some(workers::snapshot(&folder)?)
+        } else {
+            None
+        };
+        let profile = profiles::bind_slot(root, run, &tree, &options)?;
+        let reason = match prior {
+            _ if profile["previous_session"].is_string() => "compatible",
+            None => "first_use",
+            Some(state) if state["reason"] == "idle_timeout" => "idle_timeout",
+            Some(state) if state["reason"] == "explicit_close" => "released",
+            Some(state) if state["running"] == true => "incompatible",
+            _ => "restart",
+        };
+        assignment["start_reason"] = json!(reason);
+        assignment["previous_session"] = profile["previous_session"].clone();
+        profile
+    } else {
+        options["fresh"] = json!(true);
+        profiles::bind(root, &tree, &options)?
+    };
     let mut expected = serde_json::from_value(profile["source_hashes"].clone())
         .context("Invalid source hashes")?;
     for key in ["scope", "model", "tools", "writable_paths", "context"] {
@@ -587,6 +609,11 @@ pub fn author(
     author_packet["likely_files"] = packet["likely_files"].clone();
     let mut received = false;
     let mut checked = Value::Null;
+    let current = anvil.current(&lease)?;
+    ensure!(
+        current["head_commit"] == head && current["dirty_paths"] == json!([]),
+        "Claim inputs changed while staging. Reconcile before dispatch."
+    );
     let result = workers::converse(root, &profile, &message, |question, state| {
         if assignment.get("session_id").is_none() {
             assignment["session_id"] = state["session_id"].clone();
@@ -602,6 +629,7 @@ pub fn author(
             files::digest(format!("{attempt}:{}", text(question, "request_id")?).as_bytes());
         match tool {
             "anvil_packet" => {
+                anvil.current(&lease)?;
                 received = true;
                 Ok(author_packet.to_string())
             }
@@ -662,6 +690,14 @@ pub fn author(
         "timings",
     ] {
         assignment[key] = result.get(key).context("Incomplete worker result")?.clone();
+    }
+    if slot.is_some() {
+        for key in ["process_reused", "sandbox_pid", "controller_pid"] {
+            assignment[key] = result
+                .get(key)
+                .context("Missing author slot evidence")?
+                .clone();
+        }
     }
     save(assignment)?;
     let summary: String = result["result"]

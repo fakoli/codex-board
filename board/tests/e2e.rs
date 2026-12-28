@@ -54,6 +54,18 @@ const EXCHANGE: &str = r#"
           for (const input of ["alpha.mjs", "refill.mjs", "beta.mjs"])
             if (fs.readFileSync(input, "utf8").trim() !== "console.log(1);") process.exit(5);
         }
+        if (task_id === "one:T001" || task_id === "two:T001") {
+          const source = task_id === "one:T001" ? "console.log(0);\n" : "console.log(1);\n";
+          if (count !== 1 || fs.readFileSync("sample.mjs", "utf8") !== source) process.exit(11);
+          if (task_id === "one:T001") {
+            globalThis.firstSession = sessionId;
+            fs.writeFileSync("sample.mjs", "console.log(1);\n");
+          } else {
+            if (sessionId === globalThis.firstSession) process.exit(12);
+            fs.writeFileSync("sample.mjs", "console.log(1);\n\n");
+          }
+          return next("checked", "run_checks", {});
+        }
         break;
       }
       case "begin":
@@ -154,6 +166,22 @@ impl<'a> Client<'a> {
         }
     }
 
+    // Only this disposable test driver merges checked commits into main.
+    fn merge_checked(&self, anvil: &Anvil, status: &Value, id: &str) -> Result<()> {
+        let row = task(status, id);
+        let checked = anvil.show(id)?["checked_commit"].clone();
+        assert_eq!(row["commit"], checked);
+        assert_eq!(row["submitted"], true);
+        assert_eq!(row["integrated"], false);
+        assert_eq!(row["verdict"], "pass");
+        assert_ne!(row["verifier"], row["session_id"]);
+        git(
+            &self.fixture.repo,
+            &["merge", "--no-ff", "--no-edit", checked.as_str().unwrap()],
+        )?;
+        Ok(())
+    }
+
     fn reply(&self, status: &Value, body: &str) -> Result<Value> {
         let question = status["questions"][0]["id"]
             .as_str()
@@ -169,6 +197,23 @@ fn task<'a>(status: &'a Value, id: &str) -> &'a Value {
         .iter()
         .find(|row| row["task_id"] == id)
         .unwrap()
+}
+
+fn init(cli: &Client<'_>) -> Result<()> {
+    let standin = cli.fixture.root.join("standin");
+    let models = pi::configure(&standin, EXCHANGE, false)?;
+    let program = standin.join("pi-coding-agent/dist/bundle/cli.js");
+    cli.run(&[
+        "init",
+        "--trust-local",
+        "--pi",
+        program.to_str().unwrap(),
+        "--models-file",
+        models.to_str().unwrap(),
+        "--allow-model",
+        "fixture/fixture",
+    ])?;
+    Ok(())
 }
 
 fn prepare(cli: &Client<'_>) -> Result<PathBuf> {
@@ -201,19 +246,7 @@ fn prepare(cli: &Client<'_>) -> Result<PathBuf> {
     fixture.anvil(&["plan", "--qualify", "--prd", "join"])?;
     fixture.add_plan("other", &plan("other"))?;
 
-    let standin = fixture.root.join("standin");
-    let models = pi::configure(&standin, EXCHANGE, false)?;
-    let program = standin.join("pi-coding-agent/dist/bundle/cli.js");
-    cli.run(&[
-        "init",
-        "--trust-local",
-        "--pi",
-        program.to_str().unwrap(),
-        "--models-file",
-        models.to_str().unwrap(),
-        "--allow-model",
-        "fixture/fixture",
-    ])?;
+    init(cli)?;
     cli.run(&["worker", "define", "refill", "Implement the next sample."])?;
     let brief = fixture.root.join("brief.json");
     write_new(
@@ -325,32 +358,18 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         let done = cli.wait_for("beta:T001", "done")?;
         assert_eq!(fixture.head()?, base);
 
-        // Only this disposable test driver merges checked commits into main.
-        let merge = |status: &Value, id: &str| -> Result<()> {
-            let row = task(status, id);
-            let checked = anvil.show(id)?["checked_commit"].clone();
-            assert_eq!(row["commit"], checked);
-            assert_eq!(row["submitted"], true);
-            assert_eq!(row["integrated"], false);
-            assert_ne!(row["verifier"], row["session_id"]);
-            git(
-                &fixture.repo,
-                &["merge", "--no-ff", "--no-edit", checked.as_str().unwrap()],
-            )?;
-            Ok(())
-        };
-        merge(&done, "alpha:T001")?;
-        merge(&done, "alpha:T002")?;
+        cli.merge_checked(&anvil, &done, "alpha:T001")?;
+        cli.merge_checked(&anvil, &done, "alpha:T002")?;
         assert_eq!(cli.run(&["resume"])?["dispatched"], json!([]));
         let blocked = cli.run(&["status"])?;
         assert_eq!(
             task(&blocked, "join:T001")["blockers"],
             json!(["missing-base:beta:T001"])
         );
-        merge(&done, "beta:T001")?;
+        cli.merge_checked(&anvil, &done, "beta:T001")?;
         cli.run(&["resume"])?;
         let joined = cli.wait_for("join:T001", "done")?;
-        merge(&joined, "join:T001")?;
+        cli.merge_checked(&anvil, &joined, "join:T001")?;
         assert_eq!(cli.run(&["resume"])?["dispatched"], json!([]));
         let finished = cli.run(&["status"])?;
         let tasks = finished["tasks"].as_array().unwrap();
@@ -360,6 +379,8 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
                 .iter()
                 .all(|row| row["integrated"] == true && row["verdict"] == "pass")
         );
+        assert_eq!(finished["more"], false);
+        assert_eq!(finished["slots"], json!({}));
         assert_eq!(finished["timing"]["stages"]["submit_checks"]["count"], 4);
         // Include the rejected attempt as well as its replacement.
         assert_eq!(finished["timing"]["stages"]["anvil_packet"]["count"], 5);
@@ -372,6 +393,125 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         let workers = listing.as_array().unwrap();
         assert!(!workers.is_empty() && workers.iter().all(|row| row["running"] == false));
         assert_eq!(cli.run(&["uninstall"])?["installed"], false);
+        Ok(())
+    })
+}
+
+#[test]
+fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
+    unplanned_fixture(|fixture| {
+        let cli = Client::install(fixture)?;
+        fs::write(fixture.repo.join("sample.mjs"), "console.log(0);\n")?;
+        git(&fixture.repo, &["add", "sample.mjs"])?;
+        git(&fixture.repo, &["commit", "-m", "seed zero"])?;
+        fixture.add_plan("one", PRD)?;
+        fixture.add_plan("two", PRD)?;
+        init(&cli)?;
+        let select = |action| cli.run(&[action, "one", "two", "--jobs=1", "--more"]);
+        let preview = select("preview")?;
+        assert_eq!(preview["more"], true);
+        let start = select("start")?;
+        assert_eq!(start["more"], true);
+        let anvil = Anvil::new(&fixture.repo)?;
+        let first_done = cli.wait_for("one:T001", "done")?;
+        let slot = &first_done["slots"]["implementer"];
+        assert_eq!(slot["status"], "idle");
+        assert_eq!(slot["reason"], "first_use");
+        assert!(slot["sandbox_pid"].is_number() && slot["idle_until"].is_number());
+        assert!(!slot.to_string().contains("AUTHOR_PRIVATE"));
+        assert!(slot.get("prompt").is_none() && slot.get("model").is_none());
+        let first = task(&first_done, "one:T001");
+        assert_eq!(first["process_reused"], false);
+        cli.merge_checked(&anvil, &first_done, "one:T001")?;
+        cli.run(&["resume"])?;
+        let second_done = cli.wait_for("two:T001", "done")?;
+        let slot2 = &second_done["slots"]["implementer"];
+        assert_eq!(slot2["status"], "idle");
+        assert_eq!(slot2["reason"], "compatible");
+        assert_eq!(slot2["task_id"], "two:T001");
+        assert_eq!(slot2["sandbox_pid"], slot["sandbox_pid"]);
+        let second = task(&second_done, "two:T001");
+        assert_eq!(second["process_reused"], true);
+        assert_eq!(second_done["more"], true);
+        assert_eq!(second_done["timing"]["stages"]["submit_checks"]["count"], 2);
+        assert_eq!(second_done["timing"]["stages"]["reset"]["count"], 1);
+        assert_eq!(second_done["timing"]["stages"]["cold"]["count"], 3);
+        for key in ["session_id", "attempt", "verifier"] {
+            assert!(first[key].is_string() && second[key].is_string());
+            assert_ne!(first[key], second[key], "Reused {key}");
+        }
+        cli.merge_checked(&anvil, &second_done, "two:T001")?;
+        assert_eq!(cli.run(&["resume"])?["dispatched"], json!([]));
+        assert_eq!(cli.run(&["close"])?["closed"], true);
+        let closed = cli.run(&["status"])?;
+        assert_eq!(closed["slots"]["implementer"]["running"], false);
+        assert_eq!(closed["slots"]["implementer"]["reason"], "explicit_close");
+        assert_eq!(anvil.status()?["active_claim_count"], 0);
+        Ok(())
+    })
+}
+
+#[test]
+fn idle_author_yields_capacity_and_expired_name_can_return() -> Result<()> {
+    unplanned_fixture(|fixture| {
+        let cli = Client::install(fixture)?;
+        init(&cli)?;
+        for name in ["red", "silver", "yellow"] {
+            fixture.add_plan(name, &PRD.replace("sample.mjs", &format!("{name}.mjs")))?;
+        }
+        cli.run(&[
+            "worker",
+            "define",
+            "short",
+            "Complete the assignment.",
+            "--idle-seconds",
+            "1",
+        ])?;
+        let brief = fixture.root.join("authors.json");
+        write_new(
+            &brief,
+            &json!({
+                "red:T001":{"name":"implementer"},
+                "silver:T001":{"name":"short"},
+                "yellow:T001":{"name":"short"}
+            }),
+        )?;
+        cli.run(&[
+            "start",
+            "red",
+            "silver",
+            "yellow",
+            "--jobs=1",
+            "--more",
+            "--brief",
+            brief.to_str().unwrap(),
+        ])?;
+        let first = cli.wait_for("red:T001", "done")?;
+        assert_eq!(first["slots"]["implementer"]["status"], "idle");
+        cli.run(&["resume"])?;
+        let mut status = cli.wait_for("silver:T001", "done")?;
+        assert_eq!(status["slots"]["implementer"]["reason"], "explicit_close");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while status["slots"]["short"]["running"] == true {
+            ensure!(Instant::now() < deadline, "Retained author did not expire");
+            thread::sleep(Duration::from_millis(75));
+            status = cli.run(&["status"])?;
+        }
+        assert_eq!(status["slots"]["short"]["reason"], "idle_timeout");
+        cli.run(&["resume"])?;
+        let done = cli.wait_for("yellow:T001", "done")?;
+        let last = task(&done, "yellow:T001");
+        assert_eq!(last["start_reason"], "idle_timeout");
+        assert_eq!(last["process_reused"], false);
+        assert_ne!(last["session_id"], task(&done, "silver:T001")["session_id"]);
+        cli.run(&["close"])?;
+        assert!(
+            cli.run(&["worker", "list", "--all"])?
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["running"] == false)
+        );
         Ok(())
     })
 }

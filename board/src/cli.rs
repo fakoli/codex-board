@@ -64,6 +64,9 @@ struct Selection {
     /// Owner-only JSON outside the project, keyed by qualified task ID
     #[arg(long)]
     brief: Option<PathBuf>,
+    /// Keep compatible Pi authors idle between claims. Each claim starts a fresh chat.
+    #[arg(long)]
+    more: bool,
 }
 
 #[derive(Subcommand)]
@@ -226,11 +229,19 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
                 )?;
                 view["workers"] = dispatch::grants(&root, &assignments)?;
             }
+            view["more"] = json!(selection.more);
             Ok(view)
         }
         Start(selection) => {
             let settings = brief(&repo, selection.brief.as_deref())?;
-            Board::start(&root, &repo, selection.plans, selection.jobs, settings)
+            Board::start(
+                &root,
+                &repo,
+                selection.plans,
+                selection.jobs,
+                settings,
+                selection.more,
+            )
         }
         command => {
             let Some(board) = Board::current(&root, &repo)? else {
