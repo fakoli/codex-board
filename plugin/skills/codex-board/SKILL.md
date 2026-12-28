@@ -82,6 +82,12 @@ Enable disposable Node probes only with explicit operator permission, both
   disconnect, inspect `status` and `messages`, reconcile claims and live writers,
   then `resume`. No scheduler advances phases while Codex is away. Never release
   an uncertain claim. Use `close` only after settlement. Retain private evidence.
+- Direct workers close on completion. Use `worker run --more` only for a known
+  follow-up. The five-minute idle timer starts after that turn finishes and
+  clears when the next turn starts. Never cancel active work or an unanswered
+  question because of elapsed time. Close an idle worker with
+  `worker close NAME SESSION_ID` when done. After expiry, reuse the name for
+  a fresh conversation in the same role and workspace.
 - For a slow task, run `"$board" diagnose api:T001`. For a direct worker, use
   `"$board" diagnose NAME`. Add `--anvil` only for an authorized local router
   lookup. Shorten polling to `wait --timeout 2` during diagnosis. Report stage,
