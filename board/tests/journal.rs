@@ -468,3 +468,93 @@ fn service_targets_exclude_model_startup_and_intentional_waits() {
     assert_eq!(result["stages"]["model"]["max_ms"], 7000.0);
     assert!(result["stages"]["run_checks"].get("misses").is_none());
 }
+
+#[test]
+fn attempt_scoped_delivery_and_late_messages() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "alice", "a1", 1)?;
+    bind(&journal, "bob", "b1", 2)?;
+    journal.post("alice", "a1", "codex", "handoff", "done", "h1", None)?;
+    let queued = |event: &Value| {
+        assert_eq!(event["recipient"], "codex");
+        assert_eq!(event["queued_for_codex"], true);
+        assert_eq!(event["original_recipient"], "alice");
+        assert_eq!(event["original_attempt"], "a1");
+    };
+    let late = journal.post_to(
+        "codex",
+        "codex",
+        ("alice", Some("a1")),
+        "question",
+        "late?",
+        "q-old",
+        None,
+    )?;
+    let peer = journal.post_to(
+        "bob",
+        "b1",
+        ("alice", Some("a1")),
+        "message",
+        "peer",
+        "peer-old",
+        None,
+    )?;
+    queued(&late);
+    queued(&peer);
+    assert!(journal.ack("alice", "a1", seq(&late)?).is_err());
+    assert!(journal.questions()?.iter().all(|q| q["id"] != late["id"]));
+    let inbox = |name: &str, attempt: &str| journal.events(name, attempt, Some(0), 100);
+    let old = inbox("alice", "a1")?;
+    assert!(
+        old.iter()
+            .all(|e| e["id"] != late["id"] && e["id"] != peer["id"])
+    );
+    assert!(
+        inbox("codex", "codex")?
+            .iter()
+            .any(|e| e["id"] == peer["id"])
+    );
+    assert!(inbox("bob", "b1")?.iter().any(|e| e["id"] == peer["id"]));
+    {
+        let _guard = journal.coordinator()?;
+        journal.retire("alice", "a1")?;
+        journal.set_binding("alice", TASK, "a2", 2)?;
+    }
+    assert!(
+        journal
+            .post("codex", "codex", "alice", "message", "now", "u-old", None)
+            .is_err()
+    );
+    let send = |journal: &Journal, attempt: &str, body: &str, key: &str| {
+        journal.post_to(
+            "codex",
+            "codex",
+            ("alice", Some(attempt)),
+            "message",
+            body,
+            key,
+            None,
+        )
+    };
+    assert!(send(&journal, "missing", "bad", "bad").is_err());
+    let old_again = send(&journal, "a1", "queued", "old-q")?;
+    queued(&old_again);
+    let current = send(&journal, "a2", "fresh", "new-q")?;
+    assert_eq!(current["recipient"], "alice");
+    let reopened = Journal::open(&directory, PROJECT, RUN)?;
+    assert_eq!(send(&reopened, "a1", "queued", "old-q")?, old_again);
+    assert!(send(&reopened, "a2", "queued", "old-q").is_err());
+    assert_eq!(send(&reopened, "a2", "fresh", "new-q")?, current);
+    let delivered = reopened.events("alice", "a2", Some(0), 100)?;
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], current["id"]);
+    assert!(
+        reopened
+            .events("codex", "codex", Some(0), 100)?
+            .iter()
+            .any(|e| e["id"] == old_again["id"])
+    );
+    Ok(())
+}

@@ -102,7 +102,8 @@ fn participant(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
-    Ok(json!({
+    let kind = row.get::<_, String>("kind")?;
+    let mut event = json!({
         "seq": row.get::<_, i64>("seq")?,
         "id": row.get::<_, String>("id")?,
         "sender": row.get::<_, String>("sender")?,
@@ -111,12 +112,20 @@ fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
         "revision": row.get::<_, i64>("revision")?,
         "recipient": row.get::<_, String>("recipient")?,
         "recipient_attempt": row.get::<_, String>("recipient_attempt")?,
-        "kind": row.get::<_, String>("kind")?,
+        "kind": kind.strip_prefix("queued:").unwrap_or(&kind),
         "body": row.get::<_, String>("body")?,
         "request_id": row.get::<_, String>("request_id")?,
         "reply_to": row.get::<_, Option<String>>("reply_to")?,
         "at": row.get::<_, String>("at")?,
-    }))
+    });
+    if kind.starts_with("queued:") {
+        event["queued_for_codex"] = json!(true);
+        event["original_recipient"] = event["recipient"].take();
+        event["original_attempt"] = event["recipient_attempt"].take();
+        event["recipient"] = json!("codex");
+        event["recipient_attempt"] = json!("codex");
+    }
+    Ok(event)
 }
 
 fn binding(db: &Connection, name: &str, attempt: Option<&str>) -> Result<Value> {
@@ -134,6 +143,29 @@ fn binding(db: &Connection, name: &str, attempt: Option<&str>) -> Result<Value> 
         ensure!(row["attempt"] == attempt, "Stale participant");
     }
     Ok(row)
+}
+
+fn destination(db: &Connection, name: &str, attempt: Option<&str>) -> Result<Value> {
+    text(name, 200)?;
+    if let Some(attempt) = attempt {
+        text(attempt, 64)?;
+    }
+    let mut query = db.prepare(
+        "SELECT * FROM participants WHERE name=?1 AND (?2 IS NULL OR attempt=?2) LIMIT 2",
+    )?;
+    let mut matches = query.query_map(params![name, attempt], participant)?;
+    let target = matches.next().context("Unknown worker or attempt")??;
+    ensure!(
+        matches.next().transpose()?.is_none(),
+        "Name reassigned. Read status and specify the recipient attempt."
+    );
+    Ok(target)
+}
+
+fn handed_off(db: &Connection, attempt: &str) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM events WHERE attempt=? AND recipient='codex' AND kind='handoff'")?
+        .exists([attempt])?)
 }
 
 impl Journal {
@@ -300,6 +332,28 @@ impl Journal {
         request_id: &str,
         reply_to: Option<&str>,
     ) -> Result<Value> {
+        self.post_to(
+            sender,
+            attempt,
+            (to, None),
+            kind,
+            body,
+            request_id,
+            reply_to,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_to(
+        &self,
+        sender: &str,
+        attempt: &str,
+        (to, target_attempt): (&str, Option<&str>),
+        kind: &str,
+        body: &str,
+        request_id: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         ensure!(
             matches!(
                 kind,
@@ -327,25 +381,49 @@ impl Journal {
         let _guard = self.custody(sender)?;
         self.access("journal_post", Access::Write, |db| {
             let source = binding(db, sender, Some(attempt))?;
-            let target = binding(db, to, None)?;
+            // An answer identifies its recipient through the original question.
+            let question_author: Option<String> = if let Some(question) = reply_to {
+                Some(db.query_row(
+                    "SELECT attempt FROM events WHERE id=? AND kind='question' AND recipient_attempt=?",
+                    [question, attempt],
+                    |row| row.get(0),
+                ).optional()?.context("Question missing or addressed to a different attempt")?)
+            } else {
+                None
+            };
+            let target = destination(db, to, target_attempt.or(question_author.as_deref()))?;
             let recipient = target["attempt"].as_str().context("Invalid recipient")?;
-            if let Some(original) = db.query_one("SELECT * FROM events WHERE request_id=?", [request_id], event).optional()? {
-                ensure!(original["sender"] == sender && original["attempt"] == attempt
-                    && original["recipient"] == to && original["recipient_attempt"] == recipient
-                    && original["kind"] == kind && original["body"] == body
-                    && original["reply_to"].as_str() == reply_to, "Request does not match the original post");
+            ensure!(
+                question_author.as_deref().is_none_or(|author| author == recipient),
+                "Answer belongs to a different attempt"
+            );
+            if let Some(original) = db.query_one(
+                "SELECT * FROM events WHERE request_id=?", [request_id], event
+            ).optional()? {
+                ensure!(
+                    original["sender"] == sender && original["attempt"] == attempt
+                        && original.get("original_recipient").unwrap_or(&original["recipient"]) == to
+                        && original.get("original_attempt").unwrap_or(&original["recipient_attempt"]) == recipient
+                        && original["kind"] == kind && original["body"] == body
+                        && original["reply_to"].as_str() == reply_to,
+                    "Request does not match the original post"
+                );
                 return Ok(original);
             }
-            if let Some(question) = reply_to {
-                ensure!(db.prepare("SELECT 1 FROM events WHERE id=? AND kind='question'
-                    AND recipient_attempt=? AND attempt=?")?.exists([question,attempt,recipient])?,
-                    "Question missing or addressed to a different attempt");
-            }
+            ensure!(
+                to == "codex" || sender == "codex" || !handed_off(db, attempt)?,
+                "The sender has already handed off"
+            );
+            // Resolve the destination in this write transaction. The queue marker
+            // keeps the original address and requires no schema change on resume.
+            let queue = to != "codex" && (target["active"] != 1 || handed_off(db, recipient)?);
+            ensure!(!(queue && sender == "codex" && kind == "answer"), "Question is no longer active");
+            let stored_kind = if queue { format!("queued:{kind}") } else { kind.to_owned() };
             let participant = if sender == "codex" { &target } else { &source };
             Ok(db.query_one("INSERT INTO events(id,task,revision,sender,attempt,recipient,
                 recipient_attempt,kind,body,request_id,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
                 params![files::id(), participant["task"].as_str(), participant["revision"].as_i64(),
-                    sender, attempt, to, recipient, kind, body, request_id, reply_to], event)?)
+                    sender, attempt, to, recipient, stored_kind, body, request_id, reply_to], event)?)
         })
     }
 
@@ -380,7 +458,8 @@ impl Journal {
             Ok(db
                 .prepare(
                     "SELECT * FROM events WHERE seq>?1 AND
-                (?2='codex' OR attempt=?3 OR recipient_attempt=?3) ORDER BY seq LIMIT ?4",
+                (?2='codex' OR attempt=?3 OR (recipient_attempt=?3 AND kind NOT LIKE 'queued:%'))
+                ORDER BY seq LIMIT ?4",
                 )?
                 .query_map(
                     params![i64::try_from(cursor)?, name, attempt, limit as i64],
@@ -401,7 +480,7 @@ impl Journal {
             ensure!(
                 db.prepare(
                     "SELECT 1 FROM events WHERE seq=?1 AND
-                (?2='codex' OR attempt=?3 OR recipient_attempt=?3)"
+                (?2='codex' OR attempt=?3 OR (recipient_attempt=?3 AND kind NOT LIKE 'queued:%'))"
                 )?
                 .exists(params![seq as i64, name, attempt])?,
                 "Cannot acknowledge an unseen event"

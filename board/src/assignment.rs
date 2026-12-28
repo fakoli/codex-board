@@ -379,10 +379,14 @@ fn post(
     } else {
         Some(text(args, "reply_to")?)
     };
-    let event = match journal.post(
+    let target = args
+        .get("attempt")
+        .map(|_| text(args, "attempt"))
+        .transpose()?;
+    let event = match journal.post_to(
         name,
         attempt,
-        to,
+        (to, target),
         kind,
         text(args, "body")?,
         request_id,
@@ -392,7 +396,11 @@ fn post(
         Err(error) => return Ok(format!("Error: {error}")),
     };
     let id = text(&event, "id")?;
-    if kind == "question" {
+    if event["queued_for_codex"] == true {
+        Ok(format!(
+            "The attempt ended. Codex received the message for {to} (event {id})."
+        ))
+    } else if kind == "question" {
         Ok(format!(
             "Posted question {id} to {to}. Use board_inbox to receive the answer."
         ))
@@ -407,7 +415,17 @@ fn inbox(
     attempt: &str,
     args: &Value,
     cursor: &Value,
+    validate_claim: impl Fn() -> Result<()>,
 ) -> Result<(String, u64)> {
+    let park = args
+        .get("park")
+        .unwrap_or(&Value::Bool(false))
+        .as_bool()
+        .context("Invalid park flag")?;
+    ensure!(
+        !park || (args.get("after").is_none() && args.get("timeout").is_none()),
+        "Omit after and timeout when parking"
+    );
     let mut position = args
         .get("after")
         .unwrap_or(cursor)
@@ -425,19 +443,29 @@ fn inbox(
             name,
             attempt,
             position,
-            deadline.saturating_duration_since(Instant::now()),
+            if park {
+                Duration::from_secs(4)
+            } else {
+                deadline.saturating_duration_since(Instant::now())
+            },
         )?;
+        if park {
+            validate_claim()?;
+        }
         let mut incoming = vec![];
         for row in &rows {
             position = row["seq"].as_u64().context("Missing journal sequence")?;
-            if row["recipient"] == name {
+            // A coordinator decision is delivered by ask_codex alone.
+            if row["recipient"] == name && !(row["sender"] == "codex" && row["kind"] == "answer") {
                 incoming.push(fields(
                     row,
                     &[
                         "seq",
                         "id",
                         "sender",
+                        "attempt",
                         "recipient",
+                        "recipient_attempt",
                         "kind",
                         "body",
                         "reply_to",
@@ -449,8 +477,11 @@ fn inbox(
                 }
             }
         }
-        if rows.is_empty() || !incoming.is_empty() {
-            return Ok((serde_json::to_string(&incoming)?, position));
+        if (rows.is_empty() && !park) || !incoming.is_empty() {
+            return Ok((
+                serde_json::to_string(&incoming)?,
+                position.max(cursor.as_u64().context("Invalid saved cursor")?),
+            ));
         }
     }
 }
@@ -494,17 +525,17 @@ fn instructions(journal: &Journal, assignment: &Value, tools: &[String]) -> Resu
     let participants = journal.participants()?;
     let peers = participants
         .iter()
-        .filter_map(|participant| participant["name"].as_str())
-        .filter(|peer| *peer != "codex" && *peer != name)
-        .collect::<Vec<_>>();
+        .filter(|peer| peer["name"] != "codex" && peer["name"] != name)
+        .map(|peer| json!({"name":peer["name"],"attempt":peer["attempt"]}))
+        .collect::<Value>();
     let mut message = format!(
-        "You are {name} on {task}. Call anvil_packet first for the approved work.\nEdit only {writes}. Use run_checks after your last edit. Correct failures before finishing.\nEnd with a concise handoff.\nActive peers: {peers:?}."
+        "You are {name} on {task}. Call anvil_packet first for the approved work.\nEdit only {writes}. Use run_checks after your last edit. Correct failures before finishing.\nEnd with a concise handoff.\nActive peers: {peers}."
     );
     for tool in tools {
         match tool.as_str() {
             "ask_codex" => message.push_str(" Use ask_codex for a blocking decision."),
-            "board_inbox" => message.push_str(" Read addressed messages via board_inbox."),
-            "board_post" => message.push_str(" Use board_post to send a question or to answer with reply_to set to its event ID."),
+            "board_inbox" => message.push_str(" Read messages via board_inbox. Set park to true only when you need to wait for a message."),
+            "board_post" => message.push_str(" Use board_post with the recipient attempt for a reassigned name. Answer with reply_to set to the question event ID."),
             _ => (),
         }
     }
@@ -642,13 +673,19 @@ pub fn author(
             ),
             "board_post" => post(journal, &name, &attempt, args, &request_id),
             "board_inbox" => {
+                if args["park"] == true {
+                    assignment["phase"] = json!("parked");
+                    save(assignment)?;
+                }
                 let (reply, cursor) = inbox(
                     journal,
                     &name,
                     &attempt,
                     args,
                     assignment.get("board_after").unwrap_or(&json!(0)),
+                    || anvil.current(&lease).map(|_| ()),
                 )?;
+                assignment["phase"] = json!("working");
                 assignment["board_after"] = json!(cursor);
                 save(assignment)?;
                 Ok(reply)

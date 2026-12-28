@@ -475,9 +475,15 @@ const RECONNECT: &str = r#"
       case 1:return ask("ask_codex",{question:"Which output?"});
       case 2:
         if(value!=="one") process.exit(2);
+        return ask("board_inbox",{park:true});
+      case 3:
+        if (JSON.parse(value).length !== 1 || JSON.parse(value)[0].body !== "Allowed") process.exit(3);
+        return ask("board_inbox",{park:true});
+      case 4:
+        if (JSON.parse(value).length !== 1 || JSON.parse(value)[0].body !== "Next") process.exit(4);
         fs.writeFileSync("sample.mjs","console.log(1); // candidate\n");
         return ask("run_checks",{});
-      case 3: return settle("Edited the sample.");
+      case 5: return settle("Edited the sample.");
     }
 "#;
 
@@ -516,7 +522,11 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             loop {
                 let state = status()?;
                 let row = &state["tasks"][0];
-                if row["phase"] == expected && (expected == "waiting" || row["writer"] != true) {
+                if row["phase"] == expected
+                    && (expected != "parked"
+                        || row["activity"]["timings"]["peer_wait"][0].is_number())
+                    && (matches!(expected, "waiting" | "parked") || row["writer"] != true)
+                {
                     return Ok(state);
                 }
                 ensure!(
@@ -646,10 +656,52 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert!(delayed.wait()?.success());
         let send = || invoke(&["post", "implementer", "Allowed", "--request-id", "same"]);
         assert_eq!(send()?, send()?);
+        assert_eq!(status()?["questions"][0]["id"], question);
         assert!(invoke(&["reply", "stale", "one"]).is_err());
         invoke(&["reply", question, "one"])?;
         assert!(invoke(&["reply", question, "two"]).is_err());
+        // The first park consumes the earlier message. Its replay cannot wake
+        // the next wait, and the answer to ask_codex stays out of the inbox.
+        let parked = until("parked")?;
+        let row = &parked["tasks"][0];
+        assert_eq!(row["next_step"], "post");
+        assert_eq!(row["activity"]["stage"], "peer_wait");
+        assert_eq!(
+            invoke(&["diagnose", task])?["notice"],
+            "waiting_for_message"
+        );
+        assert_eq!(row["session_id"], state["tasks"][0]["session_id"]);
+        let sent = send()?;
+        assert_eq!(sent["recipient_attempt"], attempt);
+        assert!(invoke(&["post", "implementer", "Wrong", "--attempt", "stale"]).is_err());
+        let still = invoke(&["wait", "--timeout", "0"])?;
+        assert_eq!(still["active"][0]["phase"], "parked");
+        assert_eq!(
+            still["active"][0]["activity"]["model_turns"],
+            row["activity"]["model_turns"]
+        );
+        let wake = || {
+            invoke(&[
+                "post",
+                "implementer",
+                "Next",
+                "--attempt",
+                &attempt,
+                "--request-id",
+                "next",
+            ])
+        };
+        let received = wake()?;
         let candidate = until("candidate")?;
+        assert_eq!(wake()?, received);
+        assert_eq!(candidate["tasks"][0]["session_id"], row["session_id"]);
+        let late = invoke(&["post", "implementer", "Later", "--attempt", &attempt])?;
+        assert_eq!(late["queued_for_codex"], true);
+        assert_eq!(late["original_attempt"], attempt);
+        assert_eq!(
+            status()?["tasks"][0]["commit"],
+            candidate["tasks"][0]["commit"]
+        );
         assert_eq!(candidate["paused"], true);
         assert_eq!(candidate["tasks"][0]["status"], "claimed");
         let events = invoke(&["messages"])?;
@@ -745,7 +797,7 @@ esac
         })?;
         assert_eq!(done["tasks"][0]["status"], "done");
         assert_eq!(done["tasks"][0]["integrated"], false);
-        assert_eq!(done["timing"]["handler_ms"]["post"]["count"], 3);
+        assert_eq!(done["timing"]["handler_ms"]["post"]["count"], 7);
         assert!(
             done["timing"]["handler_ms"]["post"]["misses"]
                 .as_u64()

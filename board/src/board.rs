@@ -286,14 +286,25 @@ impl Board {
         self.journal.ack("codex", "codex", seq)?;
         Ok(json!({"acknowledged":seq}))
     }
-    pub fn post(&self, name: &str, body: &str, request_id: Option<String>) -> Result<Value> {
-        ensure!(
-            !self.run.closed && name != "codex",
-            "Select an active worker"
-        );
+    pub fn post(
+        &self,
+        name: &str,
+        attempt: Option<&str>,
+        body: &str,
+        request_id: Option<String>,
+    ) -> Result<Value> {
+        ensure!(name != "codex", "Select an author");
+        let _guard = self.guard()?;
         let key = request_id.unwrap_or_else(files::id);
-        self.journal
-            .post("codex", "codex", name, "message", body, &key, None)
+        self.journal.post_to(
+            "codex",
+            "codex",
+            (name, attempt),
+            "message",
+            body,
+            &key,
+            None,
+        )
     }
     pub fn reply(&self, question: &str, body: &str) -> Result<Value> {
         ensure!(!self.run.closed, "Run is closed");
@@ -403,7 +414,7 @@ impl Board {
         let record = self.record(task)?;
         let phase = text(&record, "phase")?.to_owned();
         let mut state = match phase.as_str() {
-            "working" | "waiting" | "verifying" => self.worker_state(&record)?,
+            "working" | "waiting" | "parked" | "verifying" => self.worker_state(&record)?,
             "submitting" | "offered" | "claimed" => Value::Null,
             _ if record["receipt"]["session_id"].is_string() => record["receipt"].clone(),
             _ => record.clone(),
@@ -453,6 +464,9 @@ impl Board {
             "timings",
         ] {
             activity[key] = snapshot[key].clone();
+        }
+        if snapshot["stage"] == "peer_wait" || snapshot["stage"] == "ask_codex" {
+            activity["delayed"] = json!(false);
         }
         Ok(activity)
     }
@@ -965,18 +979,20 @@ impl Board {
                                 | "claimed"
                                 | "working"
                                 | "waiting"
+                                | "parked"
                                 | "submitting"
                                 | "verifying"
                         ))
                 {
                     row["phase"] = json!("reconcile");
                     "reconcile"
-                } else if working && phase != "waiting" {
+                } else if working && !matches!(phase, "waiting" | "parked") {
                     "wait"
                 } else {
                     match phase {
                         "verified" | "candidate" | "refused" | "declined" => "resume",
                         "waiting" => "reply",
+                        "parked" => "post",
                         "changes_required" => "retry",
                         "review_blocked" => "reverify",
                         "done" => "integrate",
@@ -986,7 +1002,8 @@ impl Board {
                 record_timings(&record, &mut timings);
                 if working {
                     if (phase == "verifying" && record["receipt"].is_null())
-                        || (record["timings"].is_null() && matches!(phase, "working" | "waiting"))
+                        || (record["timings"].is_null()
+                            && matches!(phase, "working" | "waiting" | "parked"))
                     {
                         timings.push(activity["timings"].clone());
                     }
