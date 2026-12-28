@@ -23,6 +23,9 @@ Exercise reinstall, upgrade and rollback from synthetic version fixtures.
 Confirm that unknown files block replacement and removal. Preserve unrelated
 plugins and private records.
 Reject every stale, altered or author-issued verdict.
+Check that a run without `--more` releases authors on handoff. In a retained
+run, test an idle author yielding capacity and a parked author waking once.
+Reject a reset with a repeated session ID, prior messages or pending input.
 
 ## Opt-in live trial
 
@@ -67,7 +70,7 @@ private receipts with the candidate revision.
 | Receipt | Evidence |
 | --- | --- |
 | `installed.json` | Platform, version and binary digest |
-| `evidence.json` | Distinct Pi sessions, model transport, file conflict, decisions and reply measurements |
+| `evidence.json` | Author processes, Pi sessions, transport, file conflict, decisions and reply measurements |
 | `registry/live-idle.json` | Idle closure, pending question, fresh sessions and heartbeat gaps |
 
 For Anvil, match each recorded request ID to the local router's successful
@@ -82,15 +85,25 @@ respectively when [reconciling the run](operations.md#follow-and-recover-a-run).
 Resolve outstanding questions and claims. Start a new qualification run
 after recovery. Keep assisted results separate.
 
-Require fresh installed evidence for every item on each platform.
+Require fresh installed evidence for every item on each platform. A green
+offline suite alone leaves the candidate unqualified.
 
 - Run two named workers across two approved plans. Leave an unselected plan
   untouched. In `evidence.json`, verify that `conflict` identifies the held
   task and its file owner. Even with a spare slot the overlapping task must
   stay unclaimed. Refill the released slot before an unrelated assignment
   ends. Hold dependencies until their code is present.
-- Deliver a peer question and answer once. Disconnect and resume in another
-  Codex session. Preserve unanswered questions, work and ownership.
+- With `start --more`, wake the parked author by attempt. Replay the post
+  with its original request ID. Require one delivery and one peer exchange.
+  Reconnect while a decision is pending. A post must leave it unanswered.
+- Compare the corrected `alpha:T001` and the following `alpha:T002` in
+  `evidence.json`. Require the same `sandbox_pid` and `controller_pid`,
+  `process_reused` true on the second claim, a distinct `session_id` and
+  a successful reset. Pi must confirm an empty conversation before dispatch.
+  A late post to the earlier attempt must return `queued_for_codex`. The
+  next author must see no prior messages.
+- Check that `join:T001` gets a new process when its file grants change.
+  Compare startup and reset times only for matching models and grants.
 - Give a fresh verifier an incomplete change. Require an author correction,
   reject the earlier verdict and verify the new candidate independently.
   Confirm one submission and recheck completion in Anvil.
@@ -110,8 +123,9 @@ population** on each platform, including the first eligible invocation.
 
 Use nearest-rank percentiles. Report count, p50, p95, maximum and misses for each
 population. Both must meet **100 ms p95**. Flag each reply above 100 ms immediately
-with its stage. Keep the work running. Show model time, Pi startup, deliberate
-waits, tests and checks separately and exclude them from both measurements.
+with its stage. Keep the work running. Show model time, Pi startup, session
+reset, deliberate waits, tests and checks separately. Exclude them from
+both measurements.
 Require progress at least every five seconds during work. Distinguish a
 heartbeat from the last real activity.
 
