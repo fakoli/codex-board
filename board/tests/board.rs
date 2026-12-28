@@ -472,18 +472,19 @@ const RECONNECT: &str = r#"
         return settle(JSON.stringify({verdict:"pass",summary:"Checked the sample",evidence:{C1:"Observed the expected 1"}}));
     }
     switch(++globalThis.stage) {
-      case 1:return ask("ask_codex",{question:"Which output?"});
-      case 2:
+      case 1:return ask("board_post",{to:"codex",kind:"question",body:"Which fixture?"});
+      case 2:return ask("ask_codex",{question:"Which output?"});
+      case 3:
         if(value!=="one") process.exit(2);
         return ask("board_inbox",{park:true});
-      case 3:
-        if (JSON.parse(value).length !== 1 || JSON.parse(value)[0].body !== "Allowed") process.exit(3);
-        return ask("board_inbox",{park:true});
       case 4:
+        if (JSON.parse(value).map(e=>e.body).join(",") !== "Sample,Allowed") process.exit(3);
+        return ask("board_inbox",{park:true});
+      case 5:
         if (JSON.parse(value).length !== 1 || JSON.parse(value)[0].body !== "Next") process.exit(4);
         fs.writeFileSync("sample.mjs","console.log(1); // candidate\n");
         return ask("run_checks",{});
-      case 5: return settle("Edited the sample.");
+      case 6: return settle("Edited the sample.");
     }
 "#;
 
@@ -623,7 +624,13 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert_eq!(detail["router"]["status"], "unavailable");
         assert!(detail["elapsed_ms"].is_number() && detail["stage_elapsed_ms"].is_number());
         assert!(detail.get("question").is_none() && detail.get("session_id").is_none());
-        let question = state["questions"][0]["id"]
+        // An asynchronous question and a blocking decision need separate answers.
+        let message = state["questions"][0]["id"]
+            .as_str()
+            .context("Missing inbox question")?;
+        assert_eq!(state["questions"][0]["body"], "Which fixture?");
+        invoke(&["reply", message, "Sample"])?;
+        let question = state["questions"][1]["id"]
             .as_str()
             .context("Missing question")?;
         assert!(invoke(&["close"]).is_err());
@@ -660,8 +667,8 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
         assert!(invoke(&["reply", "stale", "one"]).is_err());
         invoke(&["reply", question, "one"])?;
         assert!(invoke(&["reply", question, "two"]).is_err());
-        // The first park consumes the earlier message. Its replay cannot wake
-        // the next wait, and the answer to ask_codex stays out of the inbox.
+        // The first park consumes the earlier post and asynchronous answer.
+        // The replay and the decision already delivered by ask_codex stay out.
         let parked = until("parked")?;
         let row = &parked["tasks"][0];
         assert_eq!(row["next_step"], "post");
@@ -804,7 +811,7 @@ esac
                 .unwrap()
                 > 0
         );
-        assert_eq!(done["timing"]["handler_ms"]["reply"]["count"], 1);
+        assert_eq!(done["timing"]["handler_ms"]["reply"]["count"], 2);
         assert_eq!(done["tasks"][0]["commit"], candidate["tasks"][0]["commit"]);
         assert_eq!(invoke(&["resume"])?["dispatched"], json!([]));
         assert_eq!(invoke(&["close"])?["closed"], true);
