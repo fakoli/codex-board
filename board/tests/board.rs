@@ -524,8 +524,10 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
                 let state = status()?;
                 let row = &state["tasks"][0];
                 if row["phase"] == expected
+                    // A completed wait can appear while Pi is entering its second park.
                     && (expected != "parked"
-                        || row["activity"]["timings"]["peer_wait"][0].is_number())
+                        || (row["activity"]["stage"] == "peer_wait"
+                            && row["activity"]["timings"]["peer_wait"][0].is_number()))
                     && (matches!(expected, "waiting" | "parked") || row["writer"] != true)
                 {
                     return Ok(state);
@@ -551,6 +553,41 @@ fn independent_clients_recover_without_automatic_submission() -> Result<()> {
             assert!(!fixture.repo.join("registry").exists());
         }
         assert!(invoke(&["doctor"])?["models"]["fixture/fixture"].is_object());
+        let bin = tempfile::tempdir_in(&fixture.root)?;
+        let selector = bin.path().join("anvil-rs");
+        std::os::unix::fs::symlink(codex_board::anvil::require_cli()?, bin.path().join("real"))?;
+        fs::write(
+            &selector,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then exec cat "${0%/*}/banner"; fi
+exec "${0%/*}/real" "$@"
+"#,
+        )?;
+        fs::set_permissions(&selector, fs::Permissions::from_mode(0o700))?;
+        let selected_path = std::env::join_paths(
+            std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path)),
+        )?;
+        for version in ["0.1.0", "0.2.0"] {
+            fs::write(bin.path().join("banner"), format!(" anvil-rs {version}\n"))?;
+            assert_eq!(
+                invoke_with(&["doctor"], &selected_path)?["anvil_rs"],
+                version
+            );
+        }
+        for invalid in [
+            "",
+            "0.2.0",
+            "anvil-rs 0.2.0-rc1",
+            "anvil-rs 0.3.0",
+            "anvil-rs 0.2.0\nextra",
+        ] {
+            fs::write(bin.path().join("banner"), invalid)?;
+            let error = invoke_with(&["doctor"], &selected_path).unwrap_err();
+            assert!(
+                error.to_string().contains("Expected Anvil State-RS"),
+                "{error}"
+            );
+        }
         assert!(invoke(&["preview", "demo", "demo"]).is_err());
         assert!(invoke(&["start", "demo", "--jobs", "0"]).is_err());
         for (index, invalid) in [

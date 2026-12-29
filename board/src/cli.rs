@@ -196,11 +196,11 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
             Ok(json!({"configured":!options.dry_run,"dry_run":options.dry_run,"models":catalog}))
         }
         Doctor => {
-            anvil::require_cli()?;
+            let (_, anvil_version) = anvil::probe_cli()?;
             let models = runtime::capabilities(&files::private_dir(&root)?)?;
             isolation::probe()?;
             Ok(
-                json!({"version":env!("CARGO_PKG_VERSION"),"anvil_rs":"0.1.0","isolation":env::consts::OS,"models":models}),
+                json!({"version":env!("CARGO_PKG_VERSION"),"anvil_rs":anvil_version,"isolation":env::consts::OS,"models":models}),
             )
         }
         Worker(command) => direct::worker(&files::private_dir(&root)?, &repo, command),

@@ -551,17 +551,18 @@ fn array(value: &Value) -> Result<&[Value]> {
 }
 
 pub fn require_cli() -> Result<PathBuf> {
-    let executable = match which::which("anvil-rs") {
-        Ok(path) => path,
-        Err(_) => bail!("Install Git and Anvil State-RS 0.1.0"),
-    };
-    if which::which("git").is_err() {
-        bail!("Install Git and Anvil State-RS 0.1.0");
-    }
+    Ok(probe_cli()?.0)
+}
 
-    if help_text(&executable, &["--version"])? != "anvil-rs 0.1.0" {
-        bail!("Expected Anvil State-RS 0.1.0");
-    }
+pub(crate) fn probe_cli() -> Result<(PathBuf, &'static str)> {
+    const INSTALL: &str = "Install Git and Anvil State-RS 0.1.0 or 0.2.0";
+    let executable = which::which("anvil-rs").context(INSTALL)?.canonicalize()?;
+    which::which("git").context(INSTALL)?;
+    let version = match help_text(&executable, &["--version"])?.as_str() {
+        "anvil-rs 0.1.0" => "0.1.0",
+        "anvil-rs 0.2.0" => "0.2.0",
+        _ => bail!("Expected Anvil State-RS 0.1.0 or 0.2.0"),
+    };
     for (command, flags) in CAPABILITIES {
         let mut arguments: Vec<&str> = command.split(' ').collect();
         arguments.push("--help");
@@ -571,7 +572,7 @@ pub fn require_cli() -> Result<PathBuf> {
             bail!("Incompatible anvil-rs {} capabilities", command);
         }
     }
-    Ok(executable.canonicalize()?)
+    Ok((executable, version))
 }
 
 pub(crate) fn task_plan(task: &str) -> Result<&str> {
