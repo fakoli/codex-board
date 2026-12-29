@@ -13,7 +13,7 @@ claims.
 
 **Before you install**, have Git, a C compiler, Rust 1.89+ with Cargo,
 Node.js 22+, Codex CLI 0.180.0, Pi 1.10.0 and Anvil State-RS
-(`anvil-rs` 0.1.0) on your path. Linux needs working Bubblewrap at
+(`anvil-rs` 0.1.0 or 0.2.0) on your path. Linux needs working Bubblewrap at
 `/usr/bin/bwrap`. macOS needs `/usr/bin/sandbox-exec`. You’ll also need a
 trusted local model in Pi and a Git project with approved, planned Anvil work.
 
@@ -35,7 +35,8 @@ absolute `installedPath` from the result. Build from that trusted checkout.
 board="$root/board/target/release/codex-board"
 ```
 
-Rebuild after an upgrade. Skip the standalone installer.
+Rebuild after a Board upgrade, then run `"$board" doctor` to check the
+installed version and Anvil CLI. Skip the standalone installer.
 
 **Standalone.** From the root of the Codex Board source checkout, run
 
@@ -47,7 +48,7 @@ Look for `"installed":true` and the absolute `binary` path. The installer leaves
 your `PATH` alone. For this version’s default install, set `board` in your shell.
 
 ```sh
-board="${CODEX_HOME:-$HOME/.codex}/plugins/cache/codex-board/codex-board/0.1.0/bin/codex-board"
+board="${CODEX_HOME:-$HOME/.codex}/plugins/cache/codex-board/codex-board/0.1.1/bin/codex-board"
 ```
 
 **Choose one provider.** Review [what Pi can send](docs/security.md) first.
@@ -77,6 +78,7 @@ in the Pi catalog. Use `--models-file PATH` for a different catalog.
 ```
 
 Check the reported platform under `isolation`, the Anvil version and the model.
+Use `anvil-rs --version` to check the CLI. Board supports 0.1.0 and 0.2.0.
 This checks local setup without sending a model request.
 
 **Preview your project.** Open a fresh Codex session at the root of the Git

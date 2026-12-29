@@ -1,6 +1,6 @@
 {
   "name": "codex-board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Coordinate local Pi workers across approved Anvil plans, verify each change independently and resume work from Codex.",
   "skills": "./skills/"
 }
