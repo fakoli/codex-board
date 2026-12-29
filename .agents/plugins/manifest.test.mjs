@@ -56,3 +56,20 @@ test("exactly one skill points to the installed binary", () => {
   assert.match(yaml, /display_name:\s*["']?Codex Board/);
   assert.match(yaml, /default_prompt:.*\$codex-board/);
 });
+
+test("release versions and installation routes stay aligned", () => {
+  const version = "0.1.1";
+  const rustPackage = `name = "codex-board"\nversion = "${version}"`;
+  for (const file of ["board/Cargo.toml", "board/Cargo.lock"]) {
+    assert.ok(read(file).includes(rustPackage), `unexpected Board version in ${file}`);
+  }
+  // The manifest tests above check that both entry points match the package.
+  assert.equal(JSON.parse(read("plugin/package.json")).version, version);
+  const readme = read("README.md");
+  assert.ok(readme.includes(`/plugins/cache/codex-board/codex-board/${version}/bin/codex-board`));
+  for (const guidance of [
+    "0.1.0 or 0.2.0", "anvil-rs --version", '"$board" doctor', "Rebuild after a Board upgrade",
+    "codex plugin add codex-board@fakoli-agent-plugins --json",
+    "cargo run --locked --release --manifest-path board/Cargo.toml -- install",
+  ]) assert.ok(readme.includes(guidance), `missing guidance for ${guidance}`);
+});

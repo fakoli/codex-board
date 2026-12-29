@@ -336,6 +336,7 @@ fn refuses_missing_or_incompatible_cli_and_read_only_session() -> Result<()> {
 const {{execFileSync}} = require("node:child_process");
 const args = process.argv.slice(2);
 let help = execFileSync({}, args, {{encoding: "utf8"}});
+if (args[0] === "--version") help = "anvil-rs 0.2.0";
 if (args[0] === "submit") help = help.replaceAll("--check-only", "");
 process.stdout.write(help);
 "#,
