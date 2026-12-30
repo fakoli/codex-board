@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod timing;
 pub mod verification;
+mod viewer;
 pub mod workers;
 
 pub use cli::run;

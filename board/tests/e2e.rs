@@ -3,7 +3,7 @@ mod common;
 #[path = "common/pi.rs"]
 mod pi;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use codex_board::{
     anvil::Anvil,
     files::{clean_command, git, run_bounded, write_new},
@@ -12,6 +12,8 @@ use common::{Fixture, PRD, unplanned_fixture};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{Read, Write},
+    net::TcpStream,
     path::PathBuf,
     thread,
     time::{Duration, Instant},
@@ -198,6 +200,121 @@ fn task<'a>(status: &'a Value, id: &str) -> &'a Value {
         .find(|row| row["task_id"] == id)
         .unwrap()
 }
+fn viewer_url(response: &Value) -> Result<&str> {
+    response["viewer_url"]
+        .as_str()
+        .context("Missing viewer URL")
+}
+fn viewer_parts(url: &str) -> Result<(u16, &str)> {
+    let (port, fragment) = url
+        .strip_prefix("http://127.0.0.1:")
+        .context("Invalid viewer URL")?
+        .split_once("/#")
+        .context("Invalid viewer URL")?;
+    let port = port.parse::<u16>().context("Invalid viewer port")?;
+    ensure!(
+        !fragment.is_empty() && !fragment.bytes().any(|b| b.is_ascii_whitespace()),
+        "Invalid viewer credential"
+    );
+    Ok((port, fragment))
+}
+fn view_get(url: &str, credentials: Option<&str>) -> Result<(u16, Value)> {
+    let (port, fragment) = viewer_parts(url)?;
+    let token = credentials.unwrap_or(fragment);
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", port)).map_err(|_| anyhow!("Viewer connect failed"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        stream,
+        "GET /api/view HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .context("Viewer connection stayed open")?;
+    let response = String::from_utf8(raw)?;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .context("Malformed HTTP response")?;
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .context("Missing HTTP status")?
+        .parse()
+        .context("Invalid HTTP status")?;
+    let length = head
+        .lines()
+        .find_map(|line| {
+            line.split_once(':')
+                .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        })
+        .context("Missing Content-Length")?;
+    for required in [
+        "Cache-Control: no-store",
+        "Referrer-Policy: no-referrer",
+        "X-Content-Type-Options: nosniff",
+        "frame-ancestors 'none'",
+    ] {
+        assert!(head.contains(required));
+    }
+    assert!(
+        !head
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin")
+    );
+    ensure!(body.len() == length, "Content-Length mismatch");
+    Ok((
+        status,
+        if status == 200 {
+            serde_json::from_str(body).context("Invalid viewer JSON")?
+        } else {
+            json!({})
+        },
+    ))
+}
+fn wait_view(url: &str, ready: impl Fn(&Value) -> bool) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, view) = view_get(url, None)?;
+        ensure!(status == 200, "Viewer rejected valid credentials");
+        if ready(&view) {
+            return Ok(view);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Viewer state did not refresh within 5s"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+fn listener_open(url: &str) -> bool {
+    let Ok((port, _)) = viewer_parts(url) else {
+        return false;
+    };
+    TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+fn wait_dropped(url: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listener_open(url) {
+        ensure!(
+            Instant::now() < deadline,
+            "Viewer listener stayed open after close"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+fn assert_absent(view: &Value, secrets: &[String]) {
+    let text = view.to_string();
+    for secret in secrets {
+        assert!(
+            !secret.is_empty() && !text.contains(secret.as_str()),
+            "Viewer leaked private value or ID"
+        );
+    }
+}
 
 fn init(cli: &Client<'_>) -> Result<()> {
     let standin = cli.fixture.root.join("standin");
@@ -261,6 +378,96 @@ fn prepare(cli: &Client<'_>) -> Result<PathBuf> {
     Ok(brief)
 }
 
+#[test]
+fn viewer_recovers_without_dispatch_and_ends_with_its_run() -> Result<()> {
+    common::fixture(|fixture| {
+        let cli = Client::install(fixture)?;
+        init(&cli)?;
+        let anvil = Anvil::new(&fixture.repo)?;
+        // Keep this task unavailable without starting any Pi processes.
+        let _lease = fixture.claim(&anvil)?;
+        let first = cli.run(&["start", "demo"])?;
+        assert_eq!(first["dispatched"], json!([]));
+        let url = viewer_url(&first)?;
+        let data = wait_view(url, |v| {
+            v["anvil"]["available"] == true && v["events"]["available"] == true
+        })?;
+        assert_eq!(data["anvil"]["rows"][0]["task_id"], "demo:T001");
+        assert_eq!(data["telemetry"]["rows"], json!([]));
+        let parent = fixture
+            .root
+            .join("registry/runs")
+            .join(codex_board::files::digest(
+                fixture.repo.as_os_str().as_encoded_bytes(),
+            ));
+        let directory = parent.join(first["run_id"].as_str().context("Run ID")?);
+        let record = directory.join("viewer.json");
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(record.metadata()?.mode() & 0o777, 0o600);
+
+        // A reader that cannot get the journal keeps the last sample, ages it
+        // explicitly, and continues to refresh the other sources.
+        let journal = rusqlite::Connection::open(directory.join("journal.sqlite3"))?;
+        journal.execute_batch("BEGIN EXCLUSIVE")?;
+        let stale = wait_view(url, |v| {
+            v["events"]["available"] == false
+                && v["events"]["sampled_at"].is_number()
+                && v["telemetry"]["sampled_at"] != data["telemetry"]["sampled_at"]
+                && v["anvil"]["sampled_at"] != data["anvil"]["sampled_at"]
+        })?;
+        journal.execute_batch("ROLLBACK")?;
+        wait_view(url, |v| {
+            v["events"]["available"] == true
+                && v["events"]["sampled_at"] != stale["events"]["sampled_at"]
+        })?;
+        drop(journal);
+
+        fs::remove_file(&record)?;
+        wait_dropped(url)?;
+        let lock = directory.join("viewer.lock");
+        fs::remove_file(&lock)?;
+        fs::create_dir(&lock)?;
+        let degraded = cli.run(&["resume"])?;
+        assert!(degraded["viewer_error"].is_string());
+        assert_eq!(degraded["run_id"], first["run_id"]);
+        fs::remove_dir(&lock)?;
+        let restored = cli.run(&["resume"])?;
+        assert!(restored.get("viewer_error").is_none() && restored.get("viewer_url").is_none());
+        let web = cli.run(&["web"])?;
+        let renewed = viewer_url(&web)?;
+        let old_key = viewer_parts(url)?.1;
+        assert_eq!(view_get(renewed, Some(old_key))?.0, 403);
+        thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| {
+                    let other = cli.run(&["web"]).unwrap();
+                    assert!(viewer_url(&other).unwrap() == renewed);
+                });
+            }
+        });
+        let _stalled = TcpStream::connect(("127.0.0.1", viewer_parts(renewed)?.0))?;
+        assert_eq!(view_get(renewed, None)?.0, 200);
+        cli.run(&["close"])?;
+        wait_dropped(renewed)?;
+        assert!(cli.run(&["web"]).is_err());
+
+        let second = cli.run(&["start", "demo", "--more"])?;
+        let next = viewer_url(&second)?;
+        assert_eq!(view_get(next, Some(old_key))?.0, 403);
+        let pointer = parent.join("current.json");
+        codex_board::files::atomic_json(&pointer, &first["run_id"])?;
+        wait_dropped(next)?;
+        codex_board::files::atomic_json(&pointer, &second["run_id"])?;
+        let web = cli.run(&["web"])?;
+        fs::remove_file(&pointer)?;
+        wait_dropped(viewer_url(&web)?)?;
+        codex_board::files::atomic_json(&pointer, &second["run_id"])?;
+        cli.run(&["close"])?;
+        assert_eq!(anvil.status()?["active_claim_count"], 1);
+        Ok(())
+    })
+}
+
 fn check_exchange(cli: &Client<'_>) -> Result<()> {
     let messages = cli.run(&["messages", "--after", "0"])?;
     let events = messages["events"].as_array().unwrap();
@@ -303,6 +510,8 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         );
         assert_eq!(anvil.status()?["active_claim_count"], 0);
         let start = select("start", "--jobs=2")?;
+        let viewer = viewer_url(&start)?.to_owned();
+        let fragment = viewer_parts(&viewer)?.1.to_owned();
         cli.wait_for("alpha:T001", "working")?;
         let waiting = cli.wait_for("beta:T001", "waiting")?;
         assert_eq!(task(&waiting, "alpha:T001")["owner"], "implementer");
@@ -316,10 +525,75 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         assert_eq!(reconnect["paused"], true);
         assert_eq!(reconnect["run_id"], start["run_id"]);
         assert_eq!(reconnect["questions"], waiting["questions"]);
+        let paused = wait_view(&viewer, |v| {
+            let Some(workers) = v["telemetry"]["rows"].as_array() else {
+                return false;
+            };
+            v["paused"] == true
+                && v["anvil"]["available"] == true
+                && v["events"]["pending"][0]["body"] == "Begin exchange?"
+                && workers.len() == 2
+                && workers
+                    .iter()
+                    .any(|w| w["task_id"] == "alpha:T001" && w["phase"] == "working")
+                && workers
+                    .iter()
+                    .any(|w| w["task_id"] == "beta:T001" && w["phase"] == "waiting")
+        })?;
+        let viewed = paused["anvil"]["rows"]
+            .as_array()
+            .context("Missing tasks")?;
+        assert!(
+            viewed
+                .iter()
+                .any(|t| t["task_id"] == "alpha:T001" && t["status"] == "claimed")
+                && viewed
+                    .iter()
+                    .any(|t| t["task_id"] == "beta:T001" && t["status"] == "claimed")
+        );
+        assert!(viewed.iter().any(
+            |t| t["task_id"] == "alpha:T002" && t["blockers"] == json!(["conflict:alpha:T001"])
+        ));
+        assert!(
+            viewed
+                .iter()
+                .all(|t| !t["task_id"].as_str().unwrap().starts_with("other:"))
+        );
+        let mut secrets = vec![
+            "AUTHOR_PRIVATE".to_owned(),
+            "session_id".to_owned(),
+            "request_id".to_owned(),
+            fragment.clone(),
+        ];
+        for id in [
+            reconnect["run_id"].clone(),
+            reconnect["questions"][0]["id"].clone(),
+            task(&reconnect, "alpha:T001")["claim_id"].clone(),
+            task(&reconnect, "alpha:T001")["session_id"].clone(),
+            task(&reconnect, "beta:T001")["claim_id"].clone(),
+        ] {
+            if let Some(id) = id.as_str() {
+                secrets.push(id.to_owned());
+            }
+        }
+        assert_absent(&paused, &secrets);
+        let after_view = cli.run(&["status"])?;
+        assert!(after_view["paused"] == true && after_view["questions"] == reconnect["questions"]);
         let refusal = cli.run(&["retry", "alpha:T001"]).unwrap_err();
         assert!(refusal.to_string().contains("paused"));
         cli.run(&["post", "tester", "Coordinate.", "--request-id", "note-1"])?;
-        cli.run(&["resume"])?;
+        assert!(cli.run(&["close"]).is_err());
+        assert_eq!(view_get(&viewer, None)?.0, 200);
+        let resumed = cli.run(&["resume"])?;
+        assert!(
+            resumed.get("viewer_url").is_none()
+                && !resumed.to_string().contains("127.0.0.1:")
+                && !resumed.to_string().contains(fragment.as_str())
+        );
+        let web = cli.run(&["web"])?;
+        let recovered = viewer_url(&web)?.to_owned();
+        assert!(recovered == viewer);
+        wait_view(&recovered, |v| v["paused"] == false)?;
         cli.reply(&reconnect, "Yes")?;
 
         let rejected = cli.wait_for("alpha:T001", "changes_required")?;
@@ -379,6 +653,25 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
                 .iter()
                 .all(|row| row["integrated"] == true && row["verdict"] == "pass")
         );
+        let integrated = wait_view(&recovered, |view| {
+            view["anvil"]["rows"].as_array().is_some_and(|rows| {
+                rows.len() == 4
+                    && rows
+                        .iter()
+                        .all(|t| t["status"] == "done" && t["integrated"] == true)
+            })
+        })?;
+        let peer = integrated["events"]["rows"]
+            .as_array()
+            .context("Journal rows")?;
+        let seq = &peer
+            .iter()
+            .find(|e| e["body"] == "PEER_PRIVATE Which value?")
+            .context("Missing peer message")?["seq"];
+        assert!(
+            peer.iter()
+                .any(|e| e["reply_seq"] == *seq && e["body"] == "Print one.")
+        );
         assert_eq!(finished["more"], false);
         assert_eq!(finished["slots"], json!({}));
         assert_eq!(finished["timing"]["stages"]["submit_checks"]["count"], 4);
@@ -389,6 +682,7 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
         assert_eq!(anvil.status()?["active_claim_count"], 0);
         assert_eq!(anvil.show("other:T001")?["status"], "ready");
         assert_eq!(cli.run(&["close"])?["closed"], true);
+        wait_dropped(&recovered)?;
         let listing = cli.run(&["worker", "list", "--all"])?;
         let workers = listing.as_array().unwrap();
         assert!(!workers.is_empty() && workers.iter().all(|row| row["running"] == false));
@@ -412,6 +706,21 @@ fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
         assert_eq!(preview["more"], true);
         let start = select("start")?;
         assert_eq!(start["more"], true);
+        let opened = viewer_url(&start)?.to_owned();
+        let web = cli.run(&["web"])?;
+        let recovered = viewer_url(&web)?.to_owned();
+        assert!(opened == recovered);
+        let fragment = viewer_parts(&recovered)?.1;
+        assert_eq!(
+            view_get(&recovered, Some(&format!("{fragment}-wrong")))?.0,
+            403
+        );
+        wait_view(&recovered, |v| {
+            v["anvil"]["available"] == true
+                && v["anvil"]["rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 2)
+        })?;
         let anvil = Anvil::new(&fixture.repo)?;
         let first_done = cli.wait_for("one:T001", "done")?;
         let slot = &first_done["slots"]["implementer"];
@@ -423,8 +732,23 @@ fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
         let first = task(&first_done, "one:T001");
         assert_eq!(first["process_reused"], false);
         cli.merge_checked(&anvil, &first_done, "one:T001")?;
-        cli.run(&["resume"])?;
+        let resumed = cli.run(&["resume"])?;
+        assert!(
+            resumed.get("viewer_url").is_none()
+                && !resumed.to_string().contains("127.0.0.1:")
+                && !resumed.to_string().contains(fragment)
+        );
+        assert_eq!(view_get(&recovered, None)?.0, 200);
         let second_done = cli.wait_for("two:T001", "done")?;
+        wait_view(&recovered, |view| {
+            view["telemetry"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|w| w["task_id"] == "two:T001" && w["slot"] == "idle")
+                    && rows
+                        .iter()
+                        .any(|w| w["task_id"] == "one:T001" && w["slot"].is_null())
+            })
+        })?;
         let slot2 = &second_done["slots"]["implementer"];
         assert_eq!(slot2["status"], "idle");
         assert_eq!(slot2["reason"], "compatible");
@@ -443,6 +767,7 @@ fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
         cli.merge_checked(&anvil, &second_done, "two:T001")?;
         assert_eq!(cli.run(&["resume"])?["dispatched"], json!([]));
         assert_eq!(cli.run(&["close"])?["closed"], true);
+        wait_dropped(&recovered)?;
         let closed = cli.run(&["status"])?;
         assert_eq!(closed["slots"]["implementer"]["running"], false);
         assert_eq!(closed["slots"]["implementer"]["reason"], "explicit_close");

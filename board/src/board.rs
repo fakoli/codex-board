@@ -164,6 +164,15 @@ impl Board {
         board.schedule(&anvil, None)
     }
 
+    pub(crate) fn selected_view(root: &Path, repo: &Path) -> Result<Self> {
+        let selected = read_json(&parent(root, repo).join("current.json"))?;
+        Self::watching(
+            root,
+            repo,
+            selected.as_str().context("Unknown run pointer")?,
+        )
+    }
+
     pub fn current(root: &Path, repo: &Path) -> Result<Option<Self>> {
         Self::load(root, repo, None)
     }
