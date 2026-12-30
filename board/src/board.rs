@@ -1,5 +1,7 @@
 //! A coordinator chooses the next phases. Each attempt has a single writer.
 //! The journal and Anvil retain conversations and claims independently.
+mod view;
+
 use crate::{
     anvil::Anvil,
     assignment::{attempt_id, text},
@@ -163,13 +165,16 @@ impl Board {
     }
 
     pub fn current(root: &Path, repo: &Path) -> Result<Option<Self>> {
+        Self::load(root, repo, None)
+    }
+
+    fn load(root: &Path, repo: &Path, watching: Option<&str>) -> Result<Option<Self>> {
         let parent = parent(root, repo);
         let pointer = parent.join("current.json");
         files::refuse_links(&pointer)?;
         if !pointer.try_exists()? {
             return Ok(None);
         }
-        let root = private_dir(root)?;
         let selected = read_json(&pointer)?;
         let key = id(selected.as_str().context("Unknown run pointer")?)?;
         let directory = parent.join(key);
@@ -185,9 +190,19 @@ impl Board {
                 && run.identity == identity(repo)?,
             "Unknown run format or different checkout. Restore the original project."
         );
-        let journal = Journal::open(&directory, &run.project, &run.id)?;
+        let journal = if let Some(expected) = watching {
+            ensure!(run.id == expected && !run.closed, "Run ended");
+            for path in [root, &parent, &directory] {
+                crate::journal::existing_private_dir(path)?;
+            }
+            // A busy journal must not delay telemetry, Anvil reads or shutdown.
+            Journal::paths(&directory, &run.project, &run.id)?
+        } else {
+            private_dir(root)?;
+            Journal::open(&directory, &run.project, &run.id)?
+        };
         Ok(Some(Self {
-            root,
+            root: root.into(),
             directory,
             run,
             journal,

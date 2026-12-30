@@ -58,6 +58,7 @@ enum Access {
     Initialize,
     Write,
     Read,
+    Viewer,
 }
 
 fn text(value: &str, limit: usize) -> Result<()> {
@@ -168,18 +169,58 @@ fn handed_off(db: &Connection, attempt: &str) -> Result<bool> {
         .exists([attempt])?)
 }
 
+pub(crate) fn existing_private_dir(path: &Path) -> Result<()> {
+    files::refuse_links(path)?;
+    let info = path
+        .symlink_metadata()
+        .context("Missing journal directory")?;
+    ensure!(
+        info.is_dir() && info.mode() & 0o777 == 0o700 && info.uid() == unsafe { libc::geteuid() },
+        "Expected an owner-private journal directory"
+    );
+    Ok(())
+}
+
+pub(crate) fn attempt_label(attempt: &str) -> String {
+    if attempt == "codex" {
+        "codex".to_owned()
+    } else {
+        files::digest(attempt.as_bytes())[..8].to_owned()
+    }
+}
+
+fn viewer_row(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let event = event(row)?;
+    Ok(json!({
+        "seq":event["seq"], "at":event["at"], "sender":event["sender"], "recipient":event["recipient"],
+        "task":event["task"], "kind":event["kind"], "body":event["body"],
+        "sender_attempt":attempt_label(event["attempt"].as_str().unwrap()),
+        "recipient_attempt":attempt_label(event["recipient_attempt"].as_str().unwrap()),
+        "queued_for_codex":event["queued_for_codex"] == true,
+        "original_recipient":event["original_recipient"],
+        "reply_seq":row.get::<_,Option<i64>>("reply_seq")?,
+    }))
+}
+
+const VIEWER_SELECT: &str =
+    "SELECT e.*, r.seq AS reply_seq FROM events e LEFT JOIN events r ON r.id=e.reply_to";
+
 impl Journal {
-    pub fn open(directory: &Path, project: &str, run_id: &str) -> Result<Self> {
+    pub(crate) fn paths(directory: &Path, project: &str, run_id: &str) -> Result<Self> {
         text(project, 200)?;
         text(run_id, 200)?;
-        let directory = files::private_dir(directory)?;
-        let journal = Self {
+        Ok(Self {
             database: directory.join("journal.sqlite3"),
             lock: directory.join("coordinator.lock"),
             project: project.into(),
             run_id: run_id.into(),
             owner: Cell::new(None),
-        };
+        })
+    }
+
+    pub fn open(directory: &Path, project: &str, run_id: &str) -> Result<Self> {
+        let journal = Self::paths(directory, project, run_id)?;
+        files::private_dir(directory)?;
         files::private_lock(&journal.lock)?;
         // Create exclusively: opening and closing another fd on an existing SQLite
         // inode can release the process's POSIX locks during a concurrent write.
@@ -209,7 +250,11 @@ impl Journal {
                 .database
                 .parent()
                 .context("Missing journal directory")?;
-            files::private_dir(parent)?;
+            if matches!(access, Access::Viewer) {
+                existing_private_dir(parent)?;
+            } else {
+                files::private_dir(parent)?;
+            }
             ensure!(
                 metadata.is_file()
                     && metadata.nlink() == 1
@@ -217,13 +262,20 @@ impl Journal {
                     && metadata.uid() == parent.symlink_metadata()?.uid(),
                 "Expected a private journal"
             );
-            let mut connection = Connection::open_with_flags(
-                &self.database,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?;
-            connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF")?;
+            let flags = if matches!(access, Access::Viewer) {
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            };
+            let mut connection = Connection::open_with_flags(&self.database, flags)?;
+            if matches!(access, Access::Viewer) {
+                connection.busy_timeout(Duration::from_millis(100))?;
+                connection.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF")?;
+            } else {
+                connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF")?;
+            }
             let db = connection.transaction_with_behavior(match access {
-                Access::Read => TransactionBehavior::Deferred,
+                Access::Read | Access::Viewer => TransactionBehavior::Deferred,
                 _ => TransactionBehavior::Immediate,
             })?;
             let identity = [&self.project, &self.run_id];
@@ -424,6 +476,41 @@ impl Journal {
                 recipient_attempt,kind,body,request_id,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
                 params![files::id(), participant["task"].as_str(), participant["revision"].as_i64(),
                     sender, attempt, to, recipient, stored_kind, body, request_id, reply_to], event)?)
+        })
+    }
+
+    pub fn observe(directory: &Path, project: &str, run_id: &str) -> Result<Value> {
+        Self::paths(directory, project, run_id)?.viewer_events()
+    }
+
+    pub fn viewer_events(&self) -> Result<Value> {
+        self.access("journal_viewer", Access::Viewer, |db| {
+            let rows = db
+                .prepare(&format!(
+                    "SELECT * FROM ({VIEWER_SELECT} ORDER BY e.seq DESC LIMIT 100) ORDER BY seq"
+                ))?
+                .query_map([], viewer_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let pending = db
+                .prepare(&format!(
+                    "SELECT * FROM ({VIEWER_SELECT} WHERE e.kind='question' AND NOT EXISTS
+                (SELECT 1 FROM events a WHERE a.reply_to=e.id) ORDER BY e.seq DESC LIMIT 20) ORDER BY seq"
+                ))?
+                .query_map([], viewer_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let pending_count: i64 = db.query_row(
+                "SELECT count(*) FROM events q WHERE q.kind='question' AND NOT EXISTS
+                (SELECT 1 FROM events a WHERE a.reply_to=q.id)",
+                [],
+                |row| row.get(0),
+            )?;
+            let total: i64 = db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+            Ok(json!({
+                "rows": rows,
+                "omitted": total.saturating_sub(rows.len() as i64),
+                "pending": pending,
+                "pending_count": pending_count,
+            }))
         })
     }
 
