@@ -310,6 +310,8 @@ fn request(socket: &mut TcpStream, viewer: &Viewer) -> Result<Option<Resource>> 
 }
 
 fn respond(mut socket: TcpStream, viewer: &Viewer, snapshot: &[u8]) -> Result<()> {
+    // Restore blocking mode so per-client timeouts apply on every platform.
+    socket.set_nonblocking(false)?;
     let (status, kind, body): (_, _, &[u8]) = match request(&mut socket, viewer)? {
         Some(Resource::Page) => ("200 OK", "text/html", include_bytes!("../web/index.html")),
         Some(Resource::Script) => (
@@ -345,6 +347,32 @@ fn respond(mut socket: TcpStream, viewer: &Viewer, snapshot: &[u8]) -> Result<()
         rest = &rest[written..];
     }
     Ok(())
+}
+
+#[test]
+fn respond_waits_for_a_delayed_request_on_a_nonblocking_socket() -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let address = listener.local_addr()?;
+    let mut client = TcpStream::connect(address)?;
+    let (socket, _) = listener.accept()?;
+    socket.set_nonblocking(true)?;
+    let viewer = Viewer {
+        root: std::path::PathBuf::new(),
+        repo: std::path::PathBuf::new(),
+        run: String::new(),
+        host: address.to_string(),
+        key: String::new(),
+        last_request: AtomicU64::new(0),
+    };
+    let response = thread::spawn(move || respond(socket, &viewer, b""));
+    thread::sleep(Duration::from_millis(50));
+    let get = format!("GET / HTTP/1.1\r\nHost: {address}\r\n\r\n");
+    client.write_all(get.as_bytes())?;
+    client.set_read_timeout(Some(TIMEOUT))?;
+    let mut received = Vec::new();
+    client.read_to_end(&mut received)?;
+    assert!(received.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    response.join().unwrap()
 }
 
 #[test]
