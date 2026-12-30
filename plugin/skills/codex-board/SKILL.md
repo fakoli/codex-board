@@ -84,6 +84,19 @@ the independent review. Role and registry grants limit all tools.
 Enable disposable Node probes only with explicit operator permission, both
 `--allow-node-tests` during setup and `"node":true` in the task's `review` object.
 
+## Watch a run locally
+
+Each `start` returns a private `viewer_url` for a read-only page on the
+same machine. Keep it out of prompts, reports and logs. If the operator
+needs the link again, the page was reloaded or `viewer_error` appears, use
+`"$board" web` in the same checkout and registry. This dispatches no work.
+
+Use Message flow to trace a question and its reply by participant. Compare
+the last activity and heartbeat in Worker activity. Confirm blockers and
+completion in Anvil State. Cross-check stale sources with `status`. Keep
+decisions, acknowledgements and scheduling in Codex. The viewer survives
+`pause` and idle expiry. A successful `close` stops it.
+
 ## Keep the board moving
 
 - Show each qualified task, owner, phase, blocking decision and next step.

@@ -89,6 +89,22 @@ test("the marketplace skill and guide build the same local executable", () => {
   requireText(docs["docs/operations.md"], ["codex plugin remove codex-board@fakoli-agent-plugins"]);
 });
 
+test("the viewer checklist covers offline commands and opt-in browser checks", () => {
+  requireText(docs["docs/testing.md"], [
+    "cargo test --offline --locked --manifest-path board/Cargo.toml --test e2e",
+    "node --test tests/viewer.test.mjs",
+    "viewer_url", "\"$board\" web", "same active run", "read-only",
+    "operator opt-in", "two real local Pi workers", "browser walk-through",
+    "events, telemetry and Anvil", "messages --after 0", "no acknowledgement",
+    "five seconds", "Scroll up", "stale", "Pause the run",
+    "successful close",
+  ]);
+  const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
+  for (const guide of [docs["docs/operations.md"], skill]) {
+    requireText(guide, ["viewer_url", "\"$board\" web", "read-only", "close"]);
+  }
+});
+
 test("offline checks and opt-in release trials stay distinct", () => {
   requireText(docs["docs/testing.md"], [
     "cargo test --offline --locked --manifest-path board/Cargo.toml",

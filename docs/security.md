@@ -25,6 +25,21 @@ authorized local Anvil Serving configuration. This option lets the local
 Board reports selected timing and usage metadata. It omits prompts, request
 and session IDs, raw logs and connection details. Keep reports private.
 
+## Private viewer
+
+The viewer listens on an available port on `127.0.0.1` for one run. Anyone
+on the machine who has its full link can read the selected tasks, worker
+activity and journal text. Treat task titles and message bodies as sensitive.
+Never post a link, screenshot or private run output to an issue, shared log
+or worker prompt. Use a trusted local browser. Avoid port forwarding.
+
+Board keeps the link key in the owner-only run directory. The browser reads
+it from the URL fragment, clears the fragment and sends it only in the
+authorization header for same-origin reads. The page uses embedded assets
+and no third-party requests or browser storage. Opening the page neither
+contacts a model nor reads other runs. A replacement viewer gets a fresh key.
+After a successful `close`, close open tabs to clear any displayed history.
+
 ## Loopback setup
 
 For a local OpenAI-compatible server, put the model in a private Pi catalog

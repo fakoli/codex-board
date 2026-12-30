@@ -27,6 +27,37 @@ Check that a run without `--more` releases authors on handoff. In a retained
 run, test an idle author yielding capacity and a parked author waking once.
 Reject a reset with a repeated session ID, prior messages or pending input.
 
+## Check the viewer
+
+The offline suite uses an installed CLI, a disposable Anvil project and
+simulated workers. It needs loopback access. For a focused rerun, use
+
+```sh
+cargo test --offline --locked --manifest-path board/Cargo.toml --test e2e
+node --test tests/viewer.test.mjs
+```
+
+For the browser walk-through, get explicit operator opt-in before using
+two real local Pi workers. Use a disposable registry and synthetic plans
+with separate files. Ask one author to post a question to the other and
+the other to answer it before asking Codex for a decision. Keep the
+[read-only link and all evidence private](security.md#private-viewer).
+
+1. Start both tasks together. Open the private `viewer_url` from `start`
+   locally. Confirm `"$board" web` returns the same link for the same active run.
+2. Compare events, telemetry and Anvil rows with `messages --after 0`,
+   `status` and the selected Anvil plans. Time a new post and a change in
+   activity. Both should appear within five seconds in the foreground tab.
+3. Filter by participant with the keyboard. Check both directions and
+   the reply number. Confirm viewing sends no acknowledgement. Scroll up
+   while a new post arrives, then choose Follow. Repeat at a phone width
+   with reduced motion. Repeated samples should produce no extra motion.
+4. Pause the run. The page should stay connected. Answer from Codex and
+   resume. Check that stale readings are labeled if a source is unavailable.
+5. Verify the checked commits, integrate them in the disposable project and
+   compare completion with Anvil. After a successful close, confirm the old
+   link stops working and `web` reports no active run.
+
 ## Opt-in live trial
 
 Run only with explicit permission for local inference and disposable Node

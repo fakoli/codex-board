@@ -38,6 +38,37 @@ and use the same flag on `start`.
 
 `resume` honors the original selection. `close` releases retained processes.
 
+## Watch the run
+
+Open the private `viewer_url` from `start` in a browser on the same machine.
+Each run starts its own read-only viewer, including runs with `--more`.
+Board leaves the browser closed until you open the link. To recover the link
+or restart a missing viewer without dispatching work, run
+
+```sh
+"$board" web
+```
+
+The page removes the access key from the address bar. Use the complete link
+again after a reload. If `start` returns `viewer_error`, the run still exists.
+Check `status` and try `web` again. Keep the [link and messages private](security.md#private-viewer).
+
+| View | What to look for |
+| --- | --- |
+| Message flow | Select a participant to filter the latest 100 messages. Arrows show recorded directions. Moving dots mark new posts. A late post queued for Codex stays out of the next attempt. |
+| Messages | Expand unanswered questions to see up to 20 of them. Scroll up to read, then choose Follow to jump to the newest post. Viewing never acknowledges or answers a message. |
+| Worker activity | Compare the last actual activity with the heartbeat. A worker may be waiting for a decision. An idle author slot can coexist with active verification. |
+| Anvil State | Inspect each selected plan, including unassigned tasks and their blockers. A handoff needs verification and submission. Anvil can mark a task done before its checked commit is integrated. |
+
+During a disconnect or a delayed read, check the freshness of each source.
+A stale value shows the last observation. An unavailable source has no
+usable sample yet. Use `status` before deciding what to do next.
+
+`pause` and idle expiry leave the viewer available. `resume` advances work and
+recovers a missing viewer. Closing a tab only stops that tab from watching.
+A successful `close` stops the viewer and invalidates its link. If Board
+refuses to close, resolve the active work first.
+
 ## Choose a worker and verifier
 
 Inspect `worker roles` and `worker list --all`. Each active assignment needs
