@@ -1,5 +1,11 @@
 export function matchesParticipant(event, selected) {
-  return !selected || [event.sender, event.recipient, event.original_recipient].includes(selected);
+  if (!selected) return true;
+  const [name, attempt] = selected.split(":");
+  return [
+    [event.sender, event.sender_attempt],
+    [event.recipient, event.recipient_attempt],
+    [event.original_recipient, event.original_attempt],
+  ].some(([participant, id]) => participant === name && (!attempt || attempt === id));
 }
 
 export function journalCursor(events) {
@@ -20,10 +26,10 @@ export function taskSummary(tasks) {
   return {total: tasks.length, done, blocked};
 }
 
-const FEED_MAX_AGE_MS = 5000;
+const STALE_AFTER_MS = 5000;
 
 export function feedFresh(feed, now = Date.now()) {
-  return Boolean(feed.available && feed.sampled_at && now - feed.sampled_at < FEED_MAX_AGE_MS);
+  return Boolean(feed.available && feed.sampled_at && now - feed.sampled_at < STALE_AFTER_MS);
 }
 
 export function projectTelemetry(feed, now = Date.now()) {
@@ -128,15 +134,16 @@ function message(event, code) {
   return element("article", "", element("div", "byline", route(event, code), time), element("p", "", event.body), meta);
 }
 
-function workerState({phase, status, stale}) {
+function workerState({phase, status, stale, heartbeat_age_ms, delayed}) {
   if (stale) return "Stale";
   // A recorded task phase can outlive its worker.
-  if (!["working", "waiting", "parked", "verifying"].includes(phase) ||
-      ["busy", "starting", "waiting"].includes(status)) return title(phase);
-  if (["working", "verifying"].includes(phase) && ["settling", "closing"].includes(status)) {
-    return title(phase);
-  }
-  return status ? title(status) : "Unobserved";
+  if (!["working", "waiting", "parked", "verifying"].includes(phase)) return title(phase);
+  if (!status) return "Unobserved";
+  if (!["busy", "starting", "waiting", "settling", "closing"].includes(status)) return title(status);
+  if (heartbeat_age_ms >= STALE_AFTER_MS) return "Stale";
+  if (delayed) return "Delayed";
+  if (["settling", "closing"].includes(status) && ["waiting", "parked"].includes(phase)) return title(status);
+  return title(phase);
 }
 
 function roster(rows) {
@@ -146,14 +153,13 @@ function roster(rows) {
     const name = element("span", "", row.name, element("small", "", row.task_id), element("small", "code", row.attempt));
     const identity = element("div", "identity", avatar(row.name), name);
     const headline = workerState(row);
-    const state = element("div", "", headline);
+    const state = element("div", row.delayed || headline === "Stale" ? "warning" : "", headline);
     const detail = [row.stage, row.phase, row.status].filter(value => value && title(value) !== headline).map(words);
     if (row.stage_elapsed_ms != null) detail.push(duration(row.stage_elapsed_ms));
     if (detail.length) state.append(element("small", "", [...new Set(detail)].join(" · ")));
     if (row.slot) state.append(element("small", "", "Slot " + words(row.slot)));
     if (row.submitted) state.append(element("small", "", "Submitted"));
-    if (row.delayed) state.append(element("span", "warning", "Delayed"));
-    const stale = row.stale || row.heartbeat_age_ms >= 5000;
+    const stale = headline === "Stale";
     return element("div", "worker", identity, state, metric("Elapsed", row.elapsed_ms),
       metric("Last activity", row.activity_age_ms, row.delayed), metric(stale ? "Stale heartbeat" : "Heartbeat", row.heartbeat_age_ms, stale));
   });
@@ -204,13 +210,19 @@ export function actorMap(workers, events) {
       if (attempt && !actors.has(attempt)) actors.set(attempt, {name, detail: "Attempt " + attempt});
     }
   }
+  const attemptsByName = new Map();
+  for (const actor of actors.values()) {
+    attemptsByName.set(actor.name, (attemptsByName.get(actor.name) || 0) + 1);
+  }
+  for (const [id, actor] of actors) {
+    actor.selection = attemptsByName.get(actor.name) > 1 ? actor.name + ":" + id : actor.name;
+  }
   return actors;
 }
 
-function graph(workers, events, selected, fresh, select, code) {
+function graph(actors, events, selected, fresh, select, code) {
   const map = byId("map");
   const routes = byId("routes");
-  const actors = actorMap(workers, events);
   const width = map.clientWidth;
   const height = Math.max(246, (actors.size - 1) * 104 + 26);
   const box = Math.min(172, Math.floor(width * .36));
@@ -232,8 +244,9 @@ function graph(workers, events, selected, fresh, select, code) {
     button.dataset.attempt = id;
     button.dataset.color = color(actor.name);
     button.title = [displayName(actor.name, code), actor.task, coordinator ? "" : id].filter(Boolean).join(" · ");
-    button.setAttribute("aria-pressed", String(actor.name === selected));
-    button.onclick = () => select(actor.name === selected ? "" : actor.name);
+    const pressed = selected === actor.selection || selected === actor.name + ":" + id;
+    button.setAttribute("aria-pressed", String(pressed));
+    button.onclick = () => select(pressed ? "" : actor.selection);
     Object.assign(button.style, {left: actor.x + "px", top: actor.y + "px", width: box + "px"});
     map.append(button);
     if (focused === id) button.focus({preventScroll: true});
@@ -319,17 +332,19 @@ function viewer() {
     if (!snapshot) return;
     const {telemetry, events} = snapshot;
     const selected = filter.value;
-    const participants = new Set(["codex", ...telemetry.rows.map(row => row.name)]);
-    for (const event of events.rows) {
-      participants.add(event.sender);
-      participants.add(event.recipient);
-      if (event.original_recipient) participants.add(event.original_recipient);
+    const actors = actorMap(telemetry.rows, events.rows);
+    const participants = new Set();
+    for (const actor of actors.values()) {
+      participants.add(actor.name);
+      participants.add(actor.selection);
     }
+    for (const event of events.rows) if (event.original_recipient) participants.add(event.original_recipient);
+    // Keep an attempt filter even after its last event leaves the journal window.
     if (selected) participants.add(selected);
     if ([...participants].join() !== filter.dataset.names) {
       filter.dataset.names = [...participants].join();
       filter.replaceChildren(new Option("All participants", ""));
-      for (const name of participants) filter.add(new Option(displayName(name), name));
+      for (const value of participants) filter.add(new Option(displayName(value).replace(":", " · "), value));
       filter.value = selected;
     }
     const rows = events.rows.filter(event => matchesParticipant(event, selected));
@@ -338,7 +353,7 @@ function viewer() {
     if (last != null) seenThrough = Math.max(seenThrough ?? 0, last);
     const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, workerState(row)])]);
     if (resized || signature !== current) {
-      graph(telemetry.rows, rows, selected, fresh, select, snapshot.session_code);
+      graph(actors, rows, selected, fresh, select, snapshot.session_code);
       if (!events.sampled_at) byId("latest").textContent = "Journal unavailable";
       signature = current;
     }

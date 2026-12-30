@@ -135,6 +135,29 @@ test("matchesParticipant matches falsy selections and peer or late-to-codex part
   );
 });
 
+test("matchesParticipant selects one attempt while a name matches same-name attempts", () => {
+  const fromB2 = {...sample.events.pending[0], seq: 10, sender: "mira", sender_attempt: "B2"};
+  const toB2 = {...sample.events.rows[0], seq: 11, recipient: "mira", recipient_attempt: "B2"};
+  const lateB2 = {
+    ...sample.events.pending[0], seq: 12, sender: "codex", sender_attempt: "codex",
+    recipient: "codex", recipient_attempt: "codex", queued_for_codex: true,
+    original_recipient: "mira", original_attempt: "B2",
+  };
+  const fromB1 = {...fromB2, seq: 20, sender_attempt: "B1"};
+  const toB1 = {...toB2, seq: 21, recipient_attempt: "B1"};
+  const lateB1 = {...lateB2, seq: 22, original_attempt: "B1"};
+
+  const events = [fromB2, toB2, lateB2, fromB1, toB1, lateB1];
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "mira:B2")).map((event) => event.seq),
+    [10, 11, 12],
+  );
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "mira")).map((event) => event.seq),
+    [10, 11, 12, 20, 21, 22],
+  );
+});
+
 test("the tab starts with the session code and only coordinator routes gain it", () => {
   const code = "012345abcd";
   assert.equal(documentTitle(code, ["ui", "api"]), "012345abcd · ui, api · Codex Board");
@@ -173,6 +196,9 @@ test("queued posts show the original attempt and keep historical recipients as d
   assert.equal(actors.get("cb786501").name, "mira");
   assert.equal(actors.get("cb786501").detail, "Attempt cb786501");
   assert.equal(actors.get("B2").name, "mira");
+  assert.equal(actors.get("B2").selection, "mira:B2");
+  assert.equal(actors.get("cb786501").selection, "mira:cb786501");
+  assert.equal(actors.get("A1").selection, "atlas");
 });
 
 test("a recorded task phase can outlive its worker", () => {
@@ -197,6 +223,28 @@ test("a recorded task phase can outlive its worker", () => {
     const worker = {...sample.telemetry.rows[0], phase, status};
     assert.equal(actorMap([worker], []).get(worker.attempt).detail, label);
   }
+});
+
+test("fresh workers show stale heartbeats, delayed activity, and real done or interrupted states", () => {
+  const row = sample.telemetry.rows[0];
+  const feed = {
+    ...sample.telemetry,
+    rows: [
+      {...row, attempt: "A1", heartbeat_age_ms: 5000},
+      {...row, attempt: "A2", phase: "verifying", status: "busy", heartbeat_age_ms: 7000},
+      {...row, attempt: "A3", delayed: true, heartbeat_age_ms: 50},
+      {...row, attempt: "A4", phase: "working", status: "done", heartbeat_age_ms: 6900},
+      {...row, attempt: "A5", phase: "working", status: "interrupted", delayed: true},
+    ],
+  };
+  const projected = projectTelemetry(feed, sample.telemetry.sampled_at + 4999);
+  assert.equal(projected.fresh, true);
+  const actors = actorMap(projected.rows, []);
+  assert.equal(actors.get("A1").detail, "Stale");
+  assert.equal(actors.get("A2").detail, "Stale");
+  assert.equal(actors.get("A3").detail, "Delayed");
+  assert.equal(actors.get("A4").detail, "Done");
+  assert.equal(actors.get("A5").detail, "Interrupted");
 });
 
 test("only animate the first post after observing an empty journal", () => {
