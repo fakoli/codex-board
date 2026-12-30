@@ -22,10 +22,9 @@ Anvil before proceeding. Board never initializes or approves plans.
 "$board" start api client --jobs 2
 ```
 
-Start only the selected plans. Keep one active coordinator per project.
-`start` runs the first scheduling pass. After each change, `resume` advances
-ready assignments, verification and submission. A free slot can take new work
-while unrelated workers continue.
+Start only the selected plans. `start` runs the first scheduling pass. After
+each change, `resume` advances ready assignments, verification and submission.
+A free slot can take new work while unrelated workers continue.
 
 By default each author closes on handoff. For related work, opt in to
 keeping named authors available for this run. Check `more` in the preview
@@ -37,6 +36,70 @@ and use the same flag on `start`.
 ```
 
 `resume` honors the original selection. `close` releases retained processes.
+
+### Run two Codex threads in the same checkout
+
+Each thread can have one open run here. Preview each plan in its own thread.
+After approval, run only the command in that thread's row.
+
+| Codex thread | Preview | Start |
+| --- | --- | --- |
+| First | `"$board" preview api` | `"$board" start api` |
+| Second | `"$board" preview client` | `"$board" start client` |
+
+Codex supplies `CODEX_THREAD_ID` automatically. Match the ten hexadecimal
+characters in `session_code` and the ordered `plans` from `start` to the browser
+tab and page header. The code also identifies Codex on the map and in messages.
+It stays the same for that thread in this checkout and private registry.
+Each run has its own workers, messages and viewer. Anvil checks claims and
+file conflicts across all runs, even when both use the same worker name.
+
+Only the original thread can steer a run. Reopen it and use `"$board" status`
+and `"$board" web` before advancing work with `"$board" resume`. Keep the
+thread until you close the run. Deleting it can leave active claims without
+a coordinator. A new thread cannot take them over.
+
+A shell without a thread marker continues the existing `local` run for this
+checkout. All such shells share that run. Direct `worker` commands still use
+the checkout and worker name. Runtime settings remain shared by the registry.
+
+## Watch the run
+
+When you start a run with the Codex Board skill, the original private thread
+shows the session code, all selected plans in order and how many workers
+Board dispatched. Choose **Open live dashboard** on the machine running
+Board. Each run gets a read-only viewer, including runs with `--more`.
+
+The CLI returns JSON. Open the full `viewer_url` from `start`, including the
+fragment. Count entries in `dispatched` for the initial worker count. A run
+can start with zero workers even when `--jobs` allows more.
+
+Board leaves the browser closed until you open the link. To recover the link
+or restart a missing viewer without dispatching work, run
+
+```sh
+"$board" web
+```
+
+The page removes the access key from the address bar. Use the complete link
+again after a reload. If `start` returns `viewer_error`, the run still exists.
+Check `status` and try `web` again. Keep the [link and messages private](security.md#private-viewer).
+
+| View | What to look for |
+| --- | --- |
+| Message flow | Select a participant to filter the latest 100 messages. Arrows show recorded directions. Moving dots mark new posts. A late post queued for Codex stays out of the next attempt. |
+| Messages | Expand unanswered questions to see up to 20 of them. Scroll up to read, then choose Follow to jump to the newest post. Viewing never acknowledges or answers a message. |
+| Worker activity | Compare the last actual activity with the heartbeat. A worker may be waiting for a decision. An idle author slot can coexist with active verification. |
+| Anvil State | Inspect each selected plan, including unassigned tasks and their blockers. A handoff needs verification and submission. Anvil can mark a task done before its checked commit is integrated. |
+
+During a disconnect or a delayed read, check the freshness of each source.
+A stale value shows the last observation. An unavailable source has no
+usable sample yet. Use `status` before deciding what to do next.
+
+`pause` and idle expiry leave the viewer available. `resume` advances work and
+recovers a missing viewer. Closing a tab only stops that tab from watching.
+A successful `close` stops the viewer and invalidates its link. If Board
+refuses to close, resolve the active work first.
 
 ## Choose a worker and verifier
 
@@ -158,12 +221,12 @@ journal operation. The [installed trial](testing.md#measure-reply-latency)
 also times process startup. A delayed worker keeps its current assignment.
 Check the last activity and its age alongside the heartbeat.
 
-After a disconnect, active phases can finish. Further scheduling waits for
-Codex. Open the same project and registry, inspect `status`, `messages` and
-`worker list --all`, then compare them with the current Anvil claims. If a
-writer or lease is uncertain, preserve its branch and worktree. Resolve
-ownership in Anvil before releasing or retrying. Call `resume` for the next
-pass and repeat after each change.
+After a disconnect, active phases can finish. Scheduling waits for
+the original Codex thread. In the same checkout and registry, compare
+`status`, `messages` and `worker list --all` with current Anvil claims.
+If a writer or lease is uncertain, preserve its branch and worktree.
+Resolve ownership in Anvil before releasing or retrying. Call `resume`
+for the next pass and repeat after each change.
 
 If a verifier returns malformed output, Board blocks the submission. Inspect
 the reported reason and the frozen commit. Use `reverify` to request a new
@@ -239,7 +302,8 @@ unrelated files and installations.
 For a standalone upgrade, install the chosen revision with the same home and registry.
 The installer checks the registered version against its cached manifest and
 refuses unexpected files. Use the new binary path from the installer.
-For rollback, install from the previous trusted source revision using
+Before a rollback to a version without thread support, close each run from
+its own thread. Then install the previous trusted source revision using
 [Getting started](../README.md#getting-started). Keep Anvil and Pi settings
 intact. Check `doctor` and `status` in a fresh session before dispatching.
 If the older version cannot read the saved state, retain it for recovery.

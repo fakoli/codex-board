@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Codex Board</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script type="module" src="/viewer.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" aria-hidden="true">
+        <path d="M4 10 16 3l12 7-12 7zM4 16l12 7 12-7M4 22l12 7 12-7"/>
+      </svg>
+      <h1>Codex Board</h1>
+      <span class="subtitle" id="session" hidden></span>
+      <span id="connection" role="status">Connecting</span>
+      <time id="updated"></time>
+    </div>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <main hidden>
+    <section id="flow" aria-labelledby="flow-title">
+      <div class="top">
+        <h2 id="flow-title">Message flow</h2>
+        <select id="filter" aria-label="Filter messages by participant">
+          <option value="">All participants</option>
+        </select>
+      </div>
+      <div class="canvas" tabindex="0" role="region" aria-label="Recorded routes. Select a participant to filter messages.">
+        <div id="map"><svg id="routes" aria-hidden="true"></svg></div>
+      </div>
+      <div id="latest"></div>
+    </section>
+    <section id="messages" aria-labelledby="feed-title">
+      <div class="top">
+        <h2 id="feed-title">Messages</h2><span class="count" id="total"></span>
+        <button id="follow" aria-pressed="true">Following</button>
+      </div>
+      <p class="signal" id="events-state" hidden></p>
+      <details id="pending" hidden>
+        <summary></summary><div></div>
+      </details>
+      <div id="stream" tabindex="0" role="region" aria-label="Chronological messages"></div>
+    </section>
+    <section id="workers" aria-labelledby="workers-title">
+      <div class="top">
+        <h2 id="workers-title">Worker activity</h2>
+        <span id="worker-count" class="count"></span>
+        <svg class="pulse" viewBox="0 0 26 18" aria-hidden="true"><path d="M1 10h5l4-8 5 14 4-9 2 3h4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      </div>
+      <p class="signal" id="telemetry-state" hidden></p>
+      <div id="roster"></div>
+    </section>
+    <section id="progress" aria-labelledby="progress-title">
+      <div class="top">
+        <h2 id="progress-title">Anvil State</h2><span id="summary"></span>
+      </div>
+      <p class="signal" id="anvil-state" hidden></p>
+      <div id="tasks"></div>
+    </section>
+  </main>
+</body>
+</html>

@@ -27,6 +27,78 @@ Check that a run without `--more` releases authors on handoff. In a retained
 run, test an idle author yielding capacity and a parked author waking once.
 Reject a reset with a repeated session ID, prior messages or pending input.
 
+In one disposable checkout and registry, start two threads with synthetic
+markers. Reject a duplicate start, invalid marker, mismatched pointer and
+stale dispatch. Force equal initial display codes with synthetic inputs.
+Confirm both remain distinct on reopen. Race the same task, then different
+tasks that edit the same file. Only one author may run. The other run
+cannot release or submit the claim. Check that a stalled or stale source
+never presents old activity as live.
+
+## Check the viewer
+
+The offline suite uses an installed CLI, a disposable Anvil project and
+simulated workers. It needs loopback access. For a focused rerun, use
+
+```sh
+cargo test --offline --locked --manifest-path board/Cargo.toml --test e2e
+node --test tests/viewer.test.mjs
+```
+
+In a disposable offline project, hold the only task under a fixture claim.
+Start its plan with `--jobs 2` and no `--more`. Check the installed skill's
+update against `session_code` and `plans`. An empty `dispatched` list means
+zero workers. Follow the link to the matching live tab, close the run and
+release the fixture claim.
+
+For the browser walk-through, get explicit operator opt-in before using
+two real local Pi workers. Use a disposable registry and synthetic plans
+with separate files. Ask one author to post a question to the other and
+the other to answer it before asking Codex for a decision. Keep the
+[read-only link and all evidence private](security.md#private-viewer).
+
+1. Start both tasks together in Codex with `start --more`. Check the first
+   update against the `start` result. Match the announcement `session_code`,
+   every ID in `plans` in order and the number of entries in `dispatched`.
+   Click the rendered **Open live dashboard** link and match the live tab
+   to the update. Confirm `"$board" web` returns the same private `viewer_url`
+   for the same active run.
+2. Compare events, telemetry and Anvil rows with `messages --after 0`,
+   `status` and the selected Anvil plans. Time a new post and a change in
+   activity. Both should appear within five seconds in the foreground tab.
+3. Filter by participant with the keyboard. Check both directions and
+   the reply number. Confirm viewing sends no acknowledgement. Scroll up
+   while a new post arrives, then choose Follow. Repeat at a phone width
+   with reduced motion. Repeated samples should produce no extra motion.
+4. Pause the run. The page should stay connected. Answer from Codex and
+   resume. Check that stale readings are labeled if a source is unavailable.
+5. Verify the checked commits, integrate them in the disposable project and
+   compare completion with Anvil. After a successful close, confirm the old
+   link stops working and `web` reports no active run.
+
+## Check two threads with local Pi
+
+After the offline checks pass, get separate operator opt-in. Use the
+[same checkout procedure](operations.md#run-two-codex-threads-in-the-same-checkout)
+in a disposable project and private registry. Keep all evidence private.
+
+1. Start a different ready task in each thread using the same worker name.
+   Check for two simultaneous Anvil claims and separate slots, messages,
+   worktrees and questions. A third thread must be unable to read or steer
+   either run. Check that the original thread can still reply.
+2. Match the code and ordered plans in each tab to its CLI results. Recover a
+   stopped viewer with `web`. The old key must fail and the other link must
+   still work. Check that no raw thread marker or full digest reaches the browser.
+3. In **each active run**, time at least 50 successful `messages --after 0`
+   reads including CLI startup. Use the nearest-rank p95 and require at most
+   100 ms per run. Every new event and change in foreground telemetry must
+   appear within five seconds. Report misses and failures. Keep delayed work
+   intact and record model time separately.
+4. Require a fresh independent verifier for each candidate. Close one settled
+   run while the other is working. Confirm its sibling can finish. Check
+   both submissions in Anvil, then confirm no active claims, workers or
+   listeners remain after the second close.
+
 ## Opt-in live trial
 
 Run only with explicit permission for local inference and disposable Node

@@ -558,3 +558,249 @@ fn attempt_scoped_delivery_and_late_messages() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn observe_projection_links_and_ack_independence() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "alice", "a1", 1)?;
+    bind(&journal, "bob", "b1", 2)?;
+    let question = journal.post("codex", "codex", "alice", "question", "why?", "q1", None)?;
+    let question_id = question["id"].as_str().context("question id")?;
+    let answer = journal.post(
+        "alice",
+        "a1",
+        "codex",
+        "answer",
+        "because",
+        "ans1",
+        Some(question_id),
+    )?;
+    let peer = journal.post("alice", "a1", "bob", "message", "peer", "peer1", None)?;
+    let backward = journal.post("bob", "b1", "codex", "progress", "done", "p1", None)?;
+    let to_bob = journal.post("codex", "codex", "bob", "question", "bob?", "q2", None)?;
+    {
+        let guard = journal.coordinator()?;
+        journal.retire("alice", "a1")?;
+        journal.set_binding("alice", TASK, "a2", 2)?;
+        drop(guard);
+    }
+    let late_question = journal.post_to(
+        "codex",
+        "codex",
+        ("alice", Some("a1")),
+        "question",
+        "late?",
+        "q-late",
+        None,
+    )?;
+    let late_message = journal.post_to(
+        "bob",
+        "b1",
+        ("alice", Some("a1")),
+        "message",
+        "late message",
+        "m-late",
+        None,
+    )?;
+    let database = directory.join("journal.sqlite3");
+    let before = fs::read(&database)?;
+    let participants_before = journal.participants()?;
+    let guard = journal.coordinator()?;
+    let view = Journal::observe(&directory, PROJECT, RUN)?;
+    drop(guard);
+    assert_eq!(fs::read(&database)?, before);
+    assert_eq!(journal.participants()?, participants_before);
+
+    let rows = view["rows"].as_array().context("rows")?;
+    assert_eq!(view["omitted"], 0);
+    assert_eq!(view["pending_count"], 1);
+    assert_eq!(view["pending"][0]["seq"], to_bob["seq"]);
+    for (original, row) in [
+        &question,
+        &answer,
+        &peer,
+        &backward,
+        &to_bob,
+        &late_question,
+        &late_message,
+    ]
+    .into_iter()
+    .zip(rows)
+    {
+        for field in ["seq", "at", "task", "sender", "recipient", "kind", "body"] {
+            assert_eq!(row[field], original[field]);
+        }
+        assert_eq!(row.as_object().unwrap().len(), 13);
+        if row["queued_for_codex"] != true {
+            assert_eq!(row["original_attempt"], Value::Null);
+        }
+        for key in ["attempt", "request_id", "reply_to", "id"] {
+            assert!(row.get(key).is_none());
+        }
+    }
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[1]["reply_seq"], question["seq"]);
+    assert_eq!(rows[1]["sender_attempt"], rows[0]["recipient_attempt"]);
+    assert_eq!(rows[2]["sender_attempt"], &files::digest(b"a1")[..8]);
+    assert_eq!(rows[2]["recipient_attempt"], &files::digest(b"b1")[..8]);
+    for queued in &rows[5..] {
+        assert_eq!(queued["queued_for_codex"], true);
+        assert_eq!(queued["original_recipient"], "alice");
+        assert_eq!(queued["original_attempt"], &files::digest(b"a1")[..8]);
+        assert_eq!(queued["recipient"], "codex");
+        assert_eq!(queued["recipient_attempt"], "codex");
+    }
+    journal.ack("bob", "b1", seq(&peer)?)?;
+    assert_eq!(journal.viewer_events()?, view);
+    Ok(())
+}
+
+#[test]
+fn viewer_limits_and_pending_counts() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "author", "attempt-raw", 1)?;
+    let _guard = journal.coordinator()?;
+    let mut last = Value::Null;
+    for index in 0..25 {
+        last = journal.post(
+            "codex",
+            "codex",
+            "author",
+            "question",
+            "why?",
+            &format!("q-{index}"),
+            None,
+        )?;
+    }
+    for index in 0..110 {
+        journal.post(
+            "author",
+            "attempt-raw",
+            "codex",
+            "progress",
+            "reading",
+            &format!("m-{index}"),
+            None,
+        )?;
+    }
+    let view = journal.viewer_events()?;
+    for (key, expected) in [("rows", 36..=135), ("pending", 6..=25)] {
+        let numbers = view[key]
+            .as_array()
+            .context("rows")?
+            .iter()
+            .map(seq)
+            .collect::<Result<Vec<_>>>()?;
+        assert!(numbers.into_iter().eq(expected));
+    }
+    assert_eq!(view["omitted"], 35);
+    assert_eq!(view["pending_count"], 25);
+    journal.post(
+        "author",
+        "attempt-raw",
+        "codex",
+        "answer",
+        "answered",
+        "answer-latest",
+        last["id"].as_str(),
+    )?;
+    let next = journal.viewer_events()?;
+    assert_eq!(next["pending_count"], 24);
+    assert_eq!(next["pending"][19]["seq"], 24);
+    assert_eq!(next["rows"][99]["reply_seq"], 25);
+    Ok(())
+}
+
+#[test]
+fn retired_attempt_question_no_longer_pending() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "alice", "a1", 1)?;
+    bind(&journal, "bob", "b1", 2)?;
+    let alice_question = journal.post(
+        "alice", "a1", "codex", "question", "to codex", "q-alice", None,
+    )?;
+    let bob_question = journal.post("bob", "b1", "alice", "question", "to alice", "q-bob", None)?;
+    let pending = journal.viewer_events()?;
+    assert_eq!(pending["pending_count"], 2);
+    assert_eq!(pending["pending"].as_array().context("pending")?.len(), 2);
+    {
+        let _guard = journal.coordinator()?;
+        journal.retire("alice", "a1")?;
+        journal.set_binding("alice", TASK, "a2", 2)?;
+    }
+    let view = journal.viewer_events()?;
+    assert_eq!(view["pending_count"], 1);
+    let pending = view["pending"].as_array().context("pending")?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["seq"], bob_question["seq"]);
+    let rows = view["rows"].as_array().context("rows")?;
+    assert!(rows.iter().any(|row| row["seq"] == alice_question["seq"]));
+    assert!(rows.iter().any(|row| row["seq"] == bob_question["seq"]));
+    Ok(())
+}
+
+#[test]
+fn observe_is_existing_only_and_refuses_bad_storage_identity() -> Result<()> {
+    let workspace = tempdir()?;
+    let base = workspace.path().canonicalize()?;
+    let missing = base.join("missing");
+    assert!(Journal::observe(&missing, PROJECT, RUN).is_err());
+    assert!(missing.symlink_metadata().is_err());
+
+    let empty = files::private_dir(&base.join("empty"))?;
+    assert!(Journal::observe(&empty, PROJECT, RUN).is_err());
+    assert_eq!(fs::read_dir(&empty)?.count(), 0);
+
+    let directory = files::private_dir(&base.join("journal"))?;
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "alice", "a1", 1)?;
+    journal.post("alice", "a1", "codex", "progress", "x", "r1", None)?;
+    let database = directory.join("journal.sqlite3");
+    let original = fs::read(&database)?;
+    assert!(Journal::observe(&directory, "other", RUN).is_err());
+    assert!(Journal::observe(&directory, PROJECT, "other").is_err());
+    assert_eq!(fs::read(&database)?, original);
+
+    let link = base.join("jlink");
+    symlink(&directory, &link)?;
+    assert!(Journal::observe(&link, PROJECT, RUN).is_err());
+
+    rusqlite::Connection::open(&database)?.execute("UPDATE meta SET version=999", [])?;
+    let corrupted = fs::read(&database)?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_err());
+    assert!(journal.viewer_events().is_err());
+    assert_eq!(fs::read(&database)?, corrupted);
+    rusqlite::Connection::open(&database)?.execute("UPDATE meta SET version=1", [])?;
+
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o644))?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_err());
+    assert!(journal.viewer_events().is_err());
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600))?;
+
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_err());
+    assert!(journal.viewer_events().is_err());
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+
+    let outside = base.join("outside.db");
+    fs::hard_link(&database, &outside)?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_err());
+    assert!(journal.viewer_events().is_err());
+    fs::remove_file(&outside)?;
+
+    let backup = base.join("backup.db");
+    fs::rename(&database, &backup)?;
+    symlink(&backup, &database)?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_err());
+    assert!(journal.viewer_events().is_err());
+    fs::remove_file(&database)?;
+    fs::rename(&backup, &database)?;
+    assert!(Journal::observe(&directory, PROJECT, RUN).is_ok());
+    Ok(())
+}

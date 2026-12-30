@@ -25,6 +25,42 @@ authorized local Anvil Serving configuration. This option lets the local
 Board reports selected timing and usage metadata. It omits prompts, request
 and session IDs, raw logs and connection details. Keep reports private.
 
+## Thread routing
+
+Board trusts the local account running Codex. Anyone who controls that account
+can change the process environment. Use separate accounts for untrusted users.
+Board stores the full digest of `CODEX_THREAD_ID` in the private registry
+for that checkout. It never stores the raw marker or passes it to workers.
+An invalid marker stops the command. When the marker is absent, shells share
+the previous `local` run.
+
+Only the original thread controls its run. Keep that thread available until
+`close`. Losing it does not transfer or release work. Normal lease rules apply.
+Direct workers and runtime configuration remain shared as described in the
+[operator guide](operations.md#run-two-codex-threads-in-the-same-checkout).
+
+The short code helps you recognize a tab. It grants no access. If two codes
+would match, the first thread keeps its code and the second gets another.
+Board stops before launch if it cannot reserve one. Rebuilding the registry
+can change codes.
+
+## Private viewer
+
+The viewer listens on an available port on `127.0.0.1` for one run. Anyone
+on the machine who has its full link can read the selected tasks, worker
+activity and journal text. Treat task titles and message bodies as sensitive.
+Never post a link, screenshot or private run output to an issue, shared log
+or worker prompt. The launch message in Codex contains the full link.
+Remove it before sharing the conversation. Use a trusted local browser.
+Avoid port forwarding.
+
+Board keeps the link key in the owner-only run directory. The browser reads
+it from the URL fragment, clears the fragment and sends it only in the
+authorization header for same-origin reads. The page uses embedded assets
+and no third-party requests or browser storage. Opening the page neither
+contacts a model nor reads other runs. A replacement viewer gets a fresh key.
+After a successful `close`, close open tabs to clear any displayed history.
+
 ## Loopback setup
 
 For a local OpenAI-compatible server, put the model in a private Pi catalog

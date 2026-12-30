@@ -1,7 +1,7 @@
 use crate::{
     anvil::{self, Anvil},
     board::Board,
-    dispatch, files, install, isolation, runtime, scheduler, timing, workers,
+    dispatch, files, install, isolation, runtime, scheduler, timing, viewer, workers,
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -86,6 +86,8 @@ enum Command {
     Preview(Selection),
     /// Dispatch one scheduling pass for the selected approved plans
     Start(Selection),
+    /// Get the private local viewer link without dispatching work
+    Web,
     /// Inspect live owners, questions, phases and timing
     Status,
     /// Explain a named worker or qualified task's current progress
@@ -237,15 +239,18 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
         }
         Start(selection) => {
             let settings = brief(&repo, selection.brief.as_deref())?;
-            Board::start(
+            let mut result = Board::start(
                 &root,
                 &repo,
                 selection.plans,
                 selection.jobs,
                 settings,
                 selection.more,
-            )
+            )?;
+            viewer::attach(&root, &repo, &mut result, true);
+            Ok(result)
         }
+        Web => viewer::link(&root, &repo),
         command => {
             let Some(board) = Board::current(&root, &repo)? else {
                 ensure!(
@@ -267,7 +272,11 @@ fn execute(cli: Cli, start: Instant, stage: Option<&str>) -> Result<Value> {
                 } => board.post(&name, attempt.as_deref(), &body, request_id),
                 Reply { question_id, body } => board.reply(&question_id, &body),
                 Pause => board.pause(),
-                Resume => board.advance(None),
+                Resume => {
+                    let mut result = board.advance(None)?;
+                    viewer::attach(&root, &repo, &mut result, false);
+                    Ok(result)
+                }
                 Retry { task, feedback } => board.advance(Some((task, false, feedback))),
                 Reverify { task } => board.advance(Some((task, true, None))),
                 Close => board.close(),
@@ -293,6 +302,7 @@ pub fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("__serve") => return workers::serve(&args[1..]),
+        Some("__viewer") => return viewer::serve(&args[1..]),
         Some("__phase") => return dispatch::phase(&args[1..]),
         _ => (),
     }

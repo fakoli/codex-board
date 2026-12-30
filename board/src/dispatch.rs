@@ -323,14 +323,18 @@ pub fn phase(args: &[String]) -> Result<()> {
     let [root, repo, run, task, attempt, ticket] = args else {
         bail!("Expected a bound phase")
     };
-    let board = Board::current(Path::new(root), Path::new(repo))?.context("Run not found")?;
-    ensure!(
-        board.run.id == *run && !board.run.closed && board.run.attempts.get(task) == Some(attempt),
-        "Stale dispatch"
-    );
-    let lock = board.writer(attempt)?;
-    // A status reader may briefly hold the lock. Validate the ticket after it exits.
+    let load = || -> Result<Board> {
+        let board = Board::bound(Path::new(root), Path::new(repo), run)?;
+        ensure!(
+            !board.run.closed && board.run.attempts.get(task) == Some(attempt),
+            "Stale dispatch"
+        );
+        Ok(board)
+    };
+    let lock = load()?.writer(attempt)?;
+    // Recheck custody after waiting for a reader or the previous phase.
     lock.lock()?;
+    let board = load()?;
     let mut record = board.record(task)?;
     ensure!(
         record["ticket"] == *ticket && !ticket.is_empty(),
