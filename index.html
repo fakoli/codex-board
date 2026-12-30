@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Coordinate local Pi workers from Codex. Follow an example from an approved Anvil plan to independent verification, then preview your own task.">
+  <title>Codex Board · Local Pi workers in Codex</title>
+  <link rel="stylesheet" href="board.css">
+  <script src="example.js" defer></script>
+</head>
+<body id="top">
+  <header>
+    <div class="wrap">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5" aria-hidden="true">
+          <path id="mark" d="M4 10 16 3l12 7-12 7zM4 16l12 7 12-7M4 22l12 7 12-7"/>
+        </svg>
+        Codex Board
+      </a>
+      <nav aria-label="Main">
+        <a href="#example">Example</a>
+        <a href="#setup">Requirements</a>
+        <a href="https://github.com/fakoli/codex-board/blob/main/docs/operations.md">Operations</a>
+        <a class="source" href="https://github.com/fakoli/codex-board">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <div class="intro">
+        <p class="eyebrow">Codex plugin</p>
+        <h1>Local agents.<br><em>One clear view.</em></h1>
+        <p class="lead">Coordinate local Pi workers in Codex. Follow their messages, track your Anvil plan and see which changes passed independent checks.</p>
+        <div class="actions">
+          <a class="install" href="https://github.com/fakoli/codex-board/blob/main/docs/getting-started.md">Install Codex Board <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/fakoli/codex-board/blob/main/docs/getting-started.md#first-preview">First preview <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <section id="example" aria-labelledby="sample-title">
+        <div class="toolbar">
+          <h2 id="sample-title">Simulated run</h2>
+          <p>Session <b>a17b3c94e2</b></p>
+          <p>Plan <b>labels</b></p>
+        </div>
+        <div class="network">
+          <svg id="diagram" viewBox="0 0 540 236" aria-hidden="true">
+            <defs>
+              <marker id="arrow" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M0 0 6 3 0 6 1.5 3z" fill="var(--lime)"/>
+              </marker>
+              <path id="assignment" d="M96 100C142 100 136 54 190 54"/>
+              <path id="peer" d="M270 93V143"/>
+              <path id="verification" d="M96 118H444"/>
+            </defs>
+            <g class="wires">
+              <use href="#assignment"/>
+              <use href="#peer"/>
+              <use href="#verification"/>
+              <path d="M96 136C142 136 136 182 190 182M350 54C404 54 398 100 444 100M350 182C404 182 398 136 444 136"/>
+            </g>
+            <g data-route="Codex to Mira"><use href="#assignment"/></g>
+            <g data-route="Mira to Sol"><use href="#peer"/></g>
+            <g data-route="Sol to Mira"><path d="M270 143V93"/></g>
+            <g data-route="Mira to Codex"><path d="M190 54C136 54 142 100 96 100"/></g>
+            <g data-route="Codex to Iris"><use href="#verification"/></g>
+            <g data-route="Iris to Codex"><path d="M444 118H96"/></g>
+
+            <g transform="translate(22 84)">
+              <rect width="68" height="68" rx="16"/>
+              <use href="#mark" transform="translate(14 14) scale(1.25)" stroke="var(--lime)" stroke-width="3.5" fill="none"/>
+              <text x="34" y="94" text-anchor="middle">Codex</text>
+            </g>
+            <g transform="translate(196 20)">
+              <rect width="148" height="68" rx="14"/>
+              <g class="bot" transform="translate(14 14) scale(4)" fill="#bea6ff">
+                <path d="M4 0h2v2h2v1h1v1h1v4H8v2H6V8H4v2H2V8H0V4h1V3h1V2h2z"/>
+                <path class="eyes" d="M2 4h2v2H2zm4 0h2v2H6z"/>
+              </g>
+              <text x="66" y="30">Mira</text>
+              <text class="role" x="66" y="50">Author</text>
+            </g>
+            <g transform="translate(196 148)">
+              <rect width="148" height="68" rx="14"/>
+              <g class="bot" transform="translate(14 14) scale(4)" fill="#ffc680">
+                <path d="M1 0h1v1h1v1h4V1h1V0h1v2H8v1h1v1h1v4H8v1h1v1H7V8H3v2H1V9h1V8H0V4h1V3h1V2H1z"/>
+                <path class="eyes" d="M2 4h2v2H2zm4 0h2v2H6z"/>
+              </g>
+              <text x="66" y="30">Sol</text>
+              <text class="role" x="66" y="50">Peer</text>
+            </g>
+            <g transform="translate(450 84)">
+              <rect width="68" height="68" rx="16"/>
+              <g class="bot" transform="translate(14 14) scale(4)" fill="#83e6d7">
+                <path d="M3 0h4v1h1v1h1v1h1v5H8v2H6V8H4v2H2V8H0V3h1V2h1V1h1z"/>
+                <path class="eyes" d="M2 3h6v3H2z"/>
+                <path d="M4 4h2v1H4z"/>
+              </g>
+              <text x="34" y="94" text-anchor="middle">Iris</text>
+              <text class="role" x="34" y="114" text-anchor="middle">Verifier</text>
+            </g>
+          </svg>
+        </div>
+        <ol id="messages" aria-live="polite" aria-atomic="true">
+          <li>
+            <h3>Codex → Mira <span>Assigned</span></h3>
+            <p>The labels plan is approved. Mira, add a task count to the export. Sol has the wording.</p>
+          </li>
+          <li>
+            <h3>Mira → Sol <span>Question</span></h3>
+            <p>Should the export say “0 tasks” or “No tasks” when the list is empty?</p>
+          </li>
+          <li>
+            <h3>Sol → Mira <span>Reply</span></h3>
+            <p>Use “0 tasks” so the count stays numeric. Only one gets the singular “1 task”.</p>
+          </li>
+          <li>
+            <h3>Mira → Codex <span>Ready for review</span></h3>
+            <p>The export now includes the count. My checks pass for zero, one and several tasks.</p>
+          </li>
+          <li>
+            <h3>Codex → Iris <span>Verifying</span></h3>
+            <p>Iris, check the count independently. Make sure the export keeps its other columns.</p>
+          </li>
+          <li>
+            <h3>Iris → Codex <span>Verified</span></h3>
+            <p>Counts are correct and all columns are intact. The owner still decides whether to merge.</p>
+          </li>
+        </ol>
+        <div id="controls" role="group" aria-label="Step through the sample run" hidden>
+          <span id="position"></span>
+          <div id="steps"></div>
+          <button id="previous" type="button" aria-label="Previous step">←</button>
+          <button id="next" type="button" aria-label="Next step">Next <span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+    </div>
+
+    <section class="workflow" aria-label="How Codex Board works">
+      <div>
+        <h2><span>01</span> Preview the plan</h2>
+        <p>Anvil State-RS tracks tasks and claims. Check the files, permissions and tests in Codex before assigning any work.</p>
+      </div>
+      <div>
+        <h2><span>02</span> Follow the conversation</h2>
+        <p>Pi workers can ask each other questions. Once you start a run, open its private dashboard from the original Codex thread.</p>
+      </div>
+      <div>
+        <h2><span>03</span> Decide what to merge</h2>
+        <p>A separate verifier checks the change in a fresh session. Review the evidence in Codex before you integrate it.</p>
+      </div>
+    </section>
+
+    <section id="setup" aria-labelledby="requirements">
+      <div>
+        <h2 id="requirements">What you’ll need</h2>
+        <p>Choose Linux or macOS and a trusted local model in Pi. You can preview a task without calling the model.</p>
+        <a href="https://github.com/fakoli/codex-board/blob/main/docs/getting-started.md#trusted-sources">Check prerequisites <span aria-hidden="true">↗</span></a>
+      </div>
+      <dl>
+        <dt>Tools</dt>
+        <dd>Codex CLI 0.180.0, Pi 1.10.0 and Anvil State-RS 0.1.0 or 0.2.0</dd>
+        <dt>Build</dt>
+        <dd>Rust 1.89+ with Cargo, Node.js 22+, Git and C compiler</dd>
+        <dt>Linux sandbox</dt>
+        <dd>Bubblewrap at <code>/usr/bin/bwrap</code></dd>
+        <dt>macOS sandbox</dt>
+        <dd><code>/usr/bin/sandbox-exec</code></dd>
+      </dl>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap">
+      <p>Codex Board</p>
+      <nav aria-label="Project">
+        <a href="https://github.com/fakoli/codex-board/blob/main/docs/security.md">Privacy</a>
+        <a href="https://github.com/fakoli/codex-board/blob/main/docs/licensing.md">Credits</a>
+        <a href="https://github.com/fakoli/codex-board/blob/main/LICENSE">MIT license</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
