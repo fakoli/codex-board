@@ -45,17 +45,24 @@ cargo test --offline --locked --manifest-path board/Cargo.toml --test e2e
 node --test tests/viewer.test.mjs
 ```
 
+In a disposable offline project, hold the only task under a fixture claim.
+Start its plan with `--jobs 2` and no `--more`. Check the installed skill's
+update against `session_code` and `plans`. An empty `dispatched` list means
+zero workers. Follow the link to the matching live tab, close the run and
+release the fixture claim.
+
 For the browser walk-through, get explicit operator opt-in before using
 two real local Pi workers. Use a disposable registry and synthetic plans
 with separate files. Ask one author to post a question to the other and
 the other to answer it before asking Codex for a decision. Keep the
 [read-only link and all evidence private](security.md#private-viewer).
 
-1. Start both tasks together in Codex. Check the first update against the
-   `start` result. Match `session_code`, every ID in `plans` in order and the
-   number of entries in `dispatched`. Click **Open live dashboard** locally
-   and match the tab to the update. Confirm `"$board" web` returns the same
-   private `viewer_url` for the same active run.
+1. Start both tasks together in Codex with `start --more`. Check the first
+   update against the `start` result. Match the announcement `session_code`,
+   every ID in `plans` in order and the number of entries in `dispatched`.
+   Click the rendered **Open live dashboard** link and match the live tab
+   to the update. Confirm `"$board" web` returns the same private `viewer_url`
+   for the same active run.
 2. Compare events, telemetry and Anvil rows with `messages --after 0`,
    `status` and the selected Anvil plans. Time a new post and a change in
    activity. Both should appear within five seconds in the foreground tab.
