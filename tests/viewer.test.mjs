@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { matchesParticipant, freshEvents, taskSummary } from "../board/web/viewer.js";
+
+const sample = {
+  plans: ["api", "ui"],
+  paused: false,
+  anvil: {
+    available: true,
+    sampled_at: 1700000000000,
+    rows: [
+      {
+        task_id: "api:T001",
+        prd_id: "api",
+        title: "Return project totals",
+        status: "claimed",
+        dependencies: [],
+        blockers: [],
+        next_step: "wait",
+        integrated: false,
+      },
+      {
+        task_id: "ui:T001",
+        prd_id: "ui",
+        title: "Draw progress indicators",
+        status: "ready",
+        dependencies: ["api:T001"],
+        blockers: ["api:T001"],
+        next_step: "inspect",
+        integrated: null,
+      },
+    ],
+  },
+  telemetry: {
+    available: true,
+    sampled_at: 1700000000000,
+    rows: [
+      {
+        task_id: "api:T001",
+        name: "atlas",
+        attempt: "A1",
+        phase: "working",
+        stage: "model",
+        status: "busy",
+        slot: "busy",
+        elapsed_ms: 21000,
+        stage_elapsed_ms: 12500,
+        heartbeat_age_ms: 50,
+        activity_age_ms: 1200,
+        delayed: false,
+      },
+    ],
+  },
+  events: {
+    available: true,
+    sampled_at: 1700000000000,
+    omitted: 1,
+    pending_count: 1,
+    pending: [
+      {
+        seq: 1,
+        at: "2023-11-14T22:13:15.000Z",
+        sender: "atlas",
+        recipient: "codex",
+        sender_attempt: "A1",
+        recipient_attempt: "codex",
+        kind: "question",
+        task: "api:T001",
+        body: "Should an empty project show zero?",
+        queued_for_codex: false,
+        original_recipient: null,
+        reply_seq: null,
+      },
+    ],
+    rows: [
+      {
+        seq: 2,
+        at: "2023-11-14T22:13:18.000Z",
+        sender: "codex",
+        recipient: "atlas",
+        sender_attempt: "codex",
+        recipient_attempt: "A1",
+        kind: "message",
+        task: "api:T001",
+        body: "Keep the response format stable.",
+        queued_for_codex: false,
+        original_recipient: null,
+        reply_seq: null,
+      },
+    ],
+  },
+};
+
+test("matchesParticipant matches falsy selections and peer or late-to-codex participants", () => {
+  const question = sample.events.pending[0];
+  const reply = sample.events.rows[0];
+
+  assert.equal(matchesParticipant(question, ""), true);
+  assert.equal(matchesParticipant(question, null), true);
+  assert.equal(matchesParticipant(question, undefined), true);
+
+  assert.equal(matchesParticipant(question, "atlas"), true);
+  assert.equal(matchesParticipant(question, "codex"), true);
+  assert.equal(matchesParticipant(reply, "codex"), true);
+  assert.equal(matchesParticipant(reply, "atlas"), true);
+  assert.equal(matchesParticipant(question, "ui"), false);
+
+  const lateToCodex = {
+    ...question,
+    seq: 3,
+    sender: "atlas",
+    recipient: "codex",
+    queued_for_codex: true,
+    original_recipient: "ui",
+  };
+  assert.equal(matchesParticipant(lateToCodex, "atlas"), true);
+  assert.equal(matchesParticipant(lateToCodex, "ui"), true);
+  assert.equal(matchesParticipant(lateToCodex, "codex"), true);
+  assert.equal(matchesParticipant(lateToCodex, "other"), false);
+
+  const events = [question, reply, lateToCodex];
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "codex")).map((event) => event.seq),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "atlas")).map((event) => event.seq),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "ui")).map((event) => event.seq),
+    [3],
+  );
+  assert.deepEqual(
+    events.filter((event) => matchesParticipant(event, "")).map((event) => event.seq),
+    [1, 2, 3],
+  );
+});
+
+test("freshEvents returns strictly newer seqs ascending without duplicates", () => {
+  const reply = sample.events.rows[0];
+  const rows = [
+    { ...reply, seq: 4 },
+    { ...reply, seq: 2 },
+    { ...reply, seq: 2 },
+    { ...reply, seq: 1 },
+    { ...reply, seq: 3 },
+  ];
+
+  assert.deepEqual(freshEvents(sample.events.rows, null), []);
+  assert.deepEqual(freshEvents(rows, null), []);
+  assert.deepEqual(freshEvents(rows, 1).map((event) => event.seq), [2, 3, 4]);
+  assert.deepEqual(freshEvents(rows, 2).map((event) => event.seq), [3, 4]);
+  assert.deepEqual(freshEvents(rows, 4).map((event) => event.seq), []);
+});
+
+test("taskSummary counts totals, done statuses, and blocked non-done tasks", () => {
+  assert.deepEqual(taskSummary(sample.anvil.rows), {
+    total: 2,
+    done: 0,
+    blocked: 1,
+  });
+  assert.deepEqual(taskSummary([]), { total: 0, done: 0, blocked: 0 });
+
+  const tasks = [
+    { task_id: "api:T001", status: "claimed", blockers: [] },
+    { task_id: "ui:T001", status: "ready", blockers: ["api:T001"] },
+    { task_id: "ui:T002", status: "claimed", blockers: ["api:T001"] },
+    { task_id: "api:T002", status: "done", blockers: ["ui:T001"] },
+    { task_id: "api:T003", status: "claimed", blockers: ["claimed"] },
+  ];
+  assert.deepEqual(taskSummary(tasks), {
+    total: 5,
+    done: 1,
+    blocked: 2,
+  });
+});

@@ -1,0 +1,129 @@
+:root {
+  --ink: #f0f2f4; --muted: #a6abb6; --sub: #9097a4; --line: #2b3038;
+  --base: #0e1014; --surface: #16191f; --accent: #c2f77e; --alert: #ffbe78;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  color: var(--ink); background: var(--base); font: 14px/1.45 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; color-scheme: dark;
+}
+* {box-sizing: border-box; scrollbar-color: #444954 transparent; scrollbar-width: thin}
+body, h1, h2, h3, p {margin: 0}
+[hidden] {display: none !important}
+:focus-visible {outline: 2px solid var(--accent); outline-offset: -2px}
+button, select, summary {font: inherit; color: inherit; cursor: pointer}
+button, select {background: #20242c; border: 1px solid #373d47; border-radius: 7px; padding: 6px 10px; font-size: 12px}
+button:hover, select:hover {border-color: var(--muted)}
+header {border-bottom: 1px solid var(--line)}
+.bar, main, #notice {max-width: 1536px; padding-inline: clamp(14px,3.2vw,56px); margin: auto}
+.bar, .top, .route, .byline, .plan, .task, #latest, .identity {display: flex; align-items: center; gap: 10px; min-width: 0}
+.bar {height: 68px}
+.logo {width: 29px; color: var(--accent)}
+h1 {font-size: 18px; letter-spacing: -.7px; font-weight: 680}
+.subtitle {color: var(--muted); border-left: 1px solid #393e46; margin-left: 9px; padding-left: 19px; font-size: 14px}
+#connection {margin-left: auto; font-size: 13px; font-weight: 550; color: var(--alert)}
+#connection.live {color: var(--accent)}
+#connection::before, .state::before {content: ""; display: inline-block; height: 7px; width: 7px; margin: 0 7px 1px 0; background: currentColor; border-radius: 50%}
+time, .count, .meta, .code, #summary {font: 12px/1.5 var(--mono); color: var(--muted)}
+#updated {margin-left: 6px}
+#notice {padding-top: 18px; color: var(--alert)}
+main {display: grid; grid-template-columns: minmax(0,1.4fr) minmax(360px,1fr); align-items: start; gap: 18px; padding-block: 24px 40px}
+section {border: 1px solid var(--line); border-radius: 14px; background: var(--surface); min-width: 0; overflow: hidden}
+.top {min-height: 60px; padding: 12px 20px; border-bottom: 1px solid var(--line)}
+h2 {font-size: 17px; font-weight: 610; letter-spacing: -.34px}
+.top > :last-child {margin-left: auto}
+.count {padding: 1px 7px; background: #282c35; color: #c7cdd7; border-radius: 5px}
+#filter {max-width: 50%}
+.canvas {background: radial-gradient(circle,#2c323d .8px,transparent 1px) center/16px 16px, #12151b; max-height: 360px; overflow: auto}
+#map {min-height: 246px; position: relative}
+#routes {position: absolute; width: 100%; height: 100%; inset: 0; overflow: visible; pointer-events: none}
+[data-color="0"] {--tone: var(--accent)}
+[data-color="1"] {--tone: #83caff}
+[data-color="2"] {--tone: #c9adff}
+[data-color="3"] {--tone: #ffad89}
+[data-color="4"] {--tone: #69dfc5}
+[data-color="5"] {--tone: #f99cc5}
+.actor {position: absolute; transform: translate(-50%,-50%); padding: 13px; font-size: 14px; text-align: left; display: flex; gap: 11px; align-items: center; border-radius: 11px; border-color: color-mix(in srgb,var(--tone) 38%,#20242b); background: #1b1f27; box-shadow: 0 5px 15px #05060842}
+.actor[data-color="0"] {background: #20271e}
+.actor:is(:hover,[aria-pressed="true"]) {border-color: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb,var(--tone) 13%,transparent)}
+.actor span, .identity span {display: block; min-width: 0}
+.actor strong, .actor small {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+.actor small {color: var(--muted); margin-top: 2px; font-size: 12px}
+.avatar {flex: none; width: 34px; height: 34px; padding: 6px; color: var(--tone); background: color-mix(in srgb,var(--tone) 12%,transparent); border-radius: 9px}
+#latest {min-height: 43px; border-top: 1px solid var(--line); padding: 10px 20px; color: var(--muted); font-size: 12px; flex-wrap: wrap}
+.route {gap: 7px; flex-wrap: wrap; overflow-wrap: anywhere}
+.route b {font-weight: 600; color: var(--tone)}
+.arrow {color: var(--sub); line-height: 1}
+#messages {grid-area: 1 / 2 / 4 / 3; display: flex; flex-direction: column; position: sticky; top: 20px; height: calc(100dvh - 116px); min-height: min(440px,80dvh)}
+#follow {display: inline-flex; gap: 7px; align-items: center; color: var(--accent)}
+#follow::before {content: "↓"; font-size: 15px; line-height: 1}
+#follow[aria-pressed=true] {color: var(--ink)}
+#follow[aria-pressed=true]::before {content: "Ⅱ"; font-weight: 700; font-size: 12px}
+#stream {overflow-y: auto; flex: 1; min-height: 100px; overflow-anchor: none}
+article {padding: 17px 20px 18px; overflow-wrap: anywhere}
+article + article {border-top: 1px solid var(--line)}
+.byline {align-items: baseline; justify-content: space-between}
+.byline time {white-space: nowrap; font-size: 11px}
+article p {white-space: pre-wrap; color: #e1e4eb; margin: 9px 0; line-height: 1.58}
+.meta {font-size: 11.5px; display: flex; gap: 5px 10px; flex-wrap: wrap; align-items: center}
+.meta > :last-child:not(.warning) {margin-left: auto}
+.kind {background: #2a303a; padding: 2px 7px; border-radius: 4px; color: #c5cddc; font-family: system-ui,sans-serif; font-weight: 550}
+.question, .warning, .signal, #pending {color: var(--alert)}
+.answer, .done {color: var(--accent)}
+.progress, .claimed {color: #95ceff}
+#pending {background: #30271e; border-bottom: 1px solid #564331; overflow-y: auto; max-height: 37%; flex-shrink: 0}
+summary {padding: 11px 20px; font-weight: 550; font-size: 13px}
+#pending article {padding-top: 8px}
+.signal {padding: 9px 20px; background: #2b251e; font-size: 13px}
+.empty {text-align: center; color: var(--muted); font-size: 13px; padding: 22px}
+.pulse {color: var(--muted); width: 24px}
+.worker {display: grid; grid-template-columns: 1.45fr 1.3fr repeat(3,1fr); gap: 12px; align-items: center; padding: 13px 20px; font-size: 13px; overflow-wrap: anywhere}
+.worker + .worker {border-top: 1px solid var(--line)}
+.worker small, .task small {font-size: 12px; color: var(--muted); display: block; margin-top: 3px}
+.identity {font-weight: 600}
+.identity small {font-weight: 400}
+.identity .avatar {width: 28px; height: 28px; border-radius: 7px}
+.worker .metric {font-family: var(--mono)}
+.metric small {font-family: system-ui,sans-serif}
+.plan {padding: 16px 20px 7px; gap: 14px}
+h3 {font-size: 14px; font-weight: 620; overflow-wrap: anywhere}
+progress {display: block; flex: 1; height: 5px; min-width: 30px; appearance: none; border: none; border-radius: 5px; overflow: hidden; background: #30353e; accent-color: var(--accent)}
+progress::-webkit-progress-bar {background: #30353e}
+progress::-webkit-progress-value {background: var(--accent)}
+progress::-moz-progress-bar {background: var(--accent)}
+.task {align-items: baseline; gap: 12px; font-size: 13px; padding: 9px 20px; overflow-wrap: anywhere}
+.task:last-child {padding-bottom: 18px}
+.task > :first-child {flex: 1}
+.task .code {margin-right: 10px; color: #c3cad6}
+.state {font-size: 12px; white-space: nowrap; color: var(--muted)}
+.state::before {width: 6px; height: 6px}
+.state.done {color: var(--accent)}
+.state.claimed {color: #95ceff}
+#workers {container-type: inline-size}
+@container (max-width: 584px) {
+  .worker {grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px}
+  .worker > :is(:first-child,:nth-child(2)) {grid-column: span 3}
+  .worker .metric {grid-column: span 2; border-top: 1px solid var(--line); padding-top: 7px}
+}
+@media(max-width:910px) {
+
+  main {grid-template-columns: minmax(0,1fr); gap: 14px; padding-top: 16px}
+  #messages {grid-area: auto; position: static; height: min(67dvh,650px)}
+}
+@media(max-width:640px) {
+  .subtitle, #updated {display: none}
+  .bar {height: 57px}
+  .top {padding: 11px 14px; min-height: 54px; gap: 6px}
+  h2 {font-size: 15px}
+  .actor {padding: 9px; gap: 6px; font-size: 12px}
+  .actor small, .code, #summary {font-size: 11px}
+  .avatar {width: 25px; height: 25px; padding: 4px}
+  #latest, article, .plan, .task, .worker, summary {padding-inline: 14px}
+  .meta {font-size: 11px}
+  .meta > :last-child:not(.warning) {margin-left: 0}
+  .byline {font-size: 13px; gap: 5px}
+  #summary {max-width: 59%; text-align: right}
+}
+@media(max-width:375px) {
+  .actor .avatar {display: none}
+  #follow {padding: 6px 7px}
+  h2 {font-size: 14px}
+}

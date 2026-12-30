@@ -14,6 +14,11 @@ const PLUGIN: &[&str] = &[
     "plugin/skills/codex-board/SKILL.md",
     "plugin/skills/codex-board/agents/openai.yaml",
 ];
+const WEB: &[&str] = &[
+    "board/web/index.html",
+    "board/web/viewer.css",
+    "board/web/viewer.js",
+];
 const IGNORED: &[&str] = &[
     ".env",
     ".env.local",
@@ -50,7 +55,7 @@ const REQUIRED: &[&str] = &[
 
 fn public_path(path: &str) -> Result<()> {
     relative(path)?;
-    if REQUIRED.contains(&path) || PLUGIN.contains(&path) {
+    if REQUIRED.contains(&path) || PLUGIN.contains(&path) || WEB.contains(&path) {
         return Ok(());
     }
     ensure!(
@@ -148,7 +153,7 @@ fn check_payload(repo: &Path) -> Result<()> {
         // Anvil clean copies and unpacked source releases have no Git index.
         tracked = archived_files(repo)?;
     }
-    for path in REQUIRED.iter().chain(PLUGIN) {
+    for path in REQUIRED.iter().chain(PLUGIN).chain(WEB) {
         ensure!(tracked.contains(*path), "missing public file: {path}");
     }
     for path in tracked {
@@ -190,6 +195,12 @@ fn public_payload_and_plugin_are_clean() -> Result<()> {
 
 #[test]
 fn rejects_private_state_and_extra_runtime_files() {
+    for path in WEB {
+        assert!(
+            public_path(*path).is_ok(),
+            "approved web asset rejected: {path}"
+        );
+    }
     for path in [
         "reference/module.rs",
         "board/target/debug/app",
@@ -198,6 +209,10 @@ fn rejects_private_state_and_extra_runtime_files() {
         "plugin/.env",
         "plugin/bin/worker",
         "docs/.pi/README.md",
+        "board/web/other.js",
+        "board/web/assets/viewer.js",
+        "board/web/viewer.css.map",
+        "board/web/index.htm",
     ] {
         assert!(public_path(path).is_err());
     }
