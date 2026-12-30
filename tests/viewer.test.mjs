@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { documentTitle, matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination, feedFresh, projectTelemetry } from "../board/web/viewer.js";
+import { documentTitle, matchesParticipant, journalCursor, pendingKey, freshEvents, taskSummary, actorMap, queuedNote, routeDestination, feedFresh, projectTelemetry } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -254,6 +254,17 @@ test("only animate the first post after observing an empty journal", () => {
   assert.deepEqual(freshEvents([first], journalCursor(empty)), [first]);
   assert.deepEqual(freshEvents(sample.events.rows, journalCursor(unavailable)), []);
   assert.deepEqual(freshEvents(sample.events.rows, journalCursor(sample.events)), []);
+});
+
+test("pendingKey tracks pending changes without new journal events", () => {
+  const before = sample.events;
+  const retired = {...before, pending_count: 0, pending: []};
+  assert.equal(journalCursor(before), journalCursor(retired));
+  assert.notEqual(pendingKey(before), pendingKey(retired));
+
+  const changed = {...before, pending: [{...before.pending[0], seq: 7}]};
+  assert.notEqual(pendingKey(before), pendingKey(changed));
+  assert.equal(pendingKey({sampled_at: null}), pendingKey({pending_count: 0, pending: []}));
 });
 
 test("freshEvents returns strictly newer seqs ascending without duplicates", () => {

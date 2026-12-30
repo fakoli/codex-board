@@ -12,6 +12,12 @@ export function journalCursor(events) {
   return events.rows.at(-1)?.seq ?? (events.sampled_at ? 0 : null);
 }
 
+export function pendingKey(events) {
+  // Retiring a sender changes the pending list without appending a message.
+  const sequences = (events.pending ?? []).map(event => event.seq);
+  return JSON.stringify([events.pending_count ?? 0, sequences]);
+}
+
 export function freshEvents(rows, seenThrough) {
   if (seenThrough == null) return [];
   const newer = new Map();
@@ -361,12 +367,14 @@ function viewer() {
     byId("total").textContent = events.sampled_at ? total : "—";
     const pending = byId("pending");
     pending.hidden = !events.pending_count;
-    if (!pending.hidden && pending.dataset.last !== String(last)) {
-      pending.dataset.last = String(last);
-      const excess = events.pending_count - events.pending.length;
+    const pendingRows = events.pending ?? [];
+    const pendingSignature = pendingKey(events);
+    if (!pending.hidden && pending.dataset.signature !== pendingSignature) {
+      pending.dataset.signature = pendingSignature;
+      const excess = events.pending_count - pendingRows.length;
       pending.querySelector("summary").textContent = `${events.pending_count} awaiting an answer` +
         (excess ? ` · ${excess} older questions hidden` : "");
-      pending.querySelector("div").replaceChildren(...events.pending.map(event => message(event, snapshot.session_code)));
+      pending.querySelector("div").replaceChildren(...pendingRows.map(event => message(event, snapshot.session_code)));
     }
 
     const unseen = freshEvents(rows, renderedThrough).length;
