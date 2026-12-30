@@ -205,6 +205,9 @@ fn viewer_row(row: &Row<'_>) -> rusqlite::Result<Value> {
 
 const VIEWER_SELECT: &str =
     "SELECT e.*, r.seq AS reply_seq FROM events e LEFT JOIN events r ON r.id=e.reply_to";
+const VIEWER_PENDING: &str = "e.kind='question' AND NOT EXISTS
+                (SELECT 1 FROM events a WHERE a.reply_to=e.id) AND EXISTS
+                (SELECT 1 FROM participants p WHERE p.attempt=e.attempt AND p.active=1)";
 
 impl Journal {
     pub(crate) fn paths(directory: &Path, project: &str, run_id: &str) -> Result<Self> {
@@ -494,14 +497,12 @@ impl Journal {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let pending = db
                 .prepare(&format!(
-                    "SELECT * FROM ({VIEWER_SELECT} WHERE e.kind='question' AND NOT EXISTS
-                (SELECT 1 FROM events a WHERE a.reply_to=e.id) ORDER BY e.seq DESC LIMIT 20) ORDER BY seq"
+                    "SELECT * FROM ({VIEWER_SELECT} WHERE {VIEWER_PENDING} ORDER BY e.seq DESC LIMIT 20) ORDER BY seq"
                 ))?
                 .query_map([], viewer_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let pending_count: i64 = db.query_row(
-                "SELECT count(*) FROM events q WHERE q.kind='question' AND NOT EXISTS
-                (SELECT 1 FROM events a WHERE a.reply_to=q.id)",
+                &format!("SELECT count(*) FROM events e WHERE {VIEWER_PENDING}"),
                 [],
                 |row| row.get(0),
             )?;

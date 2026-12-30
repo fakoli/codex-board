@@ -716,6 +716,36 @@ fn viewer_limits_and_pending_counts() -> Result<()> {
 }
 
 #[test]
+fn retired_attempt_question_no_longer_pending() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "alice", "a1", 1)?;
+    bind(&journal, "bob", "b1", 2)?;
+    let alice_question = journal.post(
+        "alice", "a1", "codex", "question", "to codex", "q-alice", None,
+    )?;
+    let bob_question = journal.post("bob", "b1", "alice", "question", "to alice", "q-bob", None)?;
+    let pending = journal.viewer_events()?;
+    assert_eq!(pending["pending_count"], 2);
+    assert_eq!(pending["pending"].as_array().context("pending")?.len(), 2);
+    {
+        let _guard = journal.coordinator()?;
+        journal.retire("alice", "a1")?;
+        journal.set_binding("alice", TASK, "a2", 2)?;
+    }
+    let view = journal.viewer_events()?;
+    assert_eq!(view["pending_count"], 1);
+    let pending = view["pending"].as_array().context("pending")?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["seq"], bob_question["seq"]);
+    let rows = view["rows"].as_array().context("rows")?;
+    assert!(rows.iter().any(|row| row["seq"] == alice_question["seq"]));
+    assert!(rows.iter().any(|row| row["seq"] == bob_question["seq"]));
+    Ok(())
+}
+
+#[test]
 fn observe_is_existing_only_and_refuses_bad_storage_identity() -> Result<()> {
     let workspace = tempdir()?;
     let base = workspace.path().canonicalize()?;
