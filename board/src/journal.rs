@@ -209,6 +209,9 @@ const VIEWER_PENDING: &str = "e.kind='question' AND NOT EXISTS
                 (SELECT 1 FROM events a WHERE a.reply_to=e.id) AND EXISTS
                 (SELECT 1 FROM participants p WHERE p.attempt=e.attempt AND p.active=1)";
 
+// Reserve space in the 1 MiB viewer sample for field names, counts and freshness.
+const VIEWER_ARRAY_BYTES: usize = 1024 * 1024 - 256;
+
 impl Journal {
     pub(crate) fn paths(directory: &Path, project: &str, run_id: &str) -> Result<Self> {
         text(project, 200)?;
@@ -489,12 +492,6 @@ impl Journal {
 
     pub fn viewer_events(&self) -> Result<Value> {
         self.access("journal_viewer", Access::Viewer, |db| {
-            let rows = db
-                .prepare(&format!(
-                    "SELECT * FROM ({VIEWER_SELECT} ORDER BY e.seq DESC LIMIT 100) ORDER BY seq"
-                ))?
-                .query_map([], viewer_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
             let pending = db
                 .prepare(&format!(
                     "SELECT * FROM ({VIEWER_SELECT} WHERE {VIEWER_PENDING} ORDER BY e.seq DESC LIMIT 20) ORDER BY seq"
@@ -507,6 +504,20 @@ impl Journal {
                 |row| row.get(0),
             )?;
             let total: i64 = db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+            // Keep pending decisions intact, then take the newest complete messages that fit.
+            let mut remaining = VIEWER_ARRAY_BYTES.saturating_sub(serde_json::to_vec(&pending)?.len());
+            let mut recent = db.prepare(&format!("{VIEWER_SELECT} ORDER BY e.seq DESC LIMIT 100"))?;
+            let mut rows = Vec::new();
+            for row in recent.query_map([], viewer_row)? {
+                let row = row?;
+                let bytes = serde_json::to_vec(&row)?.len() + 1; // Include a separator.
+                if bytes > remaining {
+                    break;
+                }
+                remaining -= bytes;
+                rows.push(row);
+            }
+            rows.reverse();
             Ok(json!({
                 "rows": rows,
                 "omitted": total.saturating_sub(rows.len() as i64),
