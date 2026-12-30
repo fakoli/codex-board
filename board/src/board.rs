@@ -82,6 +82,41 @@ fn parent(root: &Path, repo: &Path) -> PathBuf {
         .join(files::digest(repo.as_os_str().as_encoded_bytes()))
 }
 
+// Only search history when the pointer is missing or closed. Never adopt a run
+// from the scan. During start the checkout lock also covers the pointer write.
+fn ensure_no_open_run(parent: &Path, repo: &Path, pointer: &Path) -> Result<()> {
+    crate::journal::existing_private_dir(parent)?;
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if id(name).is_err() {
+            continue;
+        }
+        let path = entry.path();
+        crate::journal::existing_private_dir(&path)?;
+        // An interrupted start can leave a directory before its first save.
+        let run_json = path.join("run.json");
+        match fs::symlink_metadata(&run_json) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let run: Run = serde_json::from_value(read_json(&run_json)?)?;
+        ensure!(
+            run.version == 1 && run.id == name && run.repo == repo,
+            "Unknown run format or different checkout"
+        );
+        ensure!(
+            run.closed || run.pointer(parent)? != pointer,
+            "An open run exists for this session. Restore its pointer before continuing."
+        );
+    }
+    Ok(())
+}
+
 fn tasks(schedule: &Value) -> Result<&Vec<Value>> {
     schedule["tasks"].as_array().context("Invalid task list")
 }
@@ -211,6 +246,9 @@ impl Board {
         let pointer = session::pointer(&parent, session::thread_key()?.as_deref())?;
         files::refuse_links(&pointer)?;
         if !pointer.try_exists()? {
+            if parent.try_exists()? {
+                ensure_no_open_run(&parent, repo, &pointer)?;
+            }
             return Ok(None);
         }
         let selected = read_json(&pointer)?;
@@ -223,6 +261,9 @@ impl Board {
             board.run.pointer(&parent)? == pointer,
             "Run belongs to a different session"
         );
+        if board.run.closed {
+            ensure_no_open_run(&parent, repo, &pointer)?;
+        }
         Ok(Some(board))
     }
 
