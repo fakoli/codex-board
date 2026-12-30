@@ -50,7 +50,9 @@ The viewer listens on an available port on `127.0.0.1` for one run. Anyone
 on the machine who has its full link can read the selected tasks, worker
 activity and journal text. Treat task titles and message bodies as sensitive.
 Never post a link, screenshot or private run output to an issue, shared log
-or worker prompt. Use a trusted local browser. Avoid port forwarding.
+or worker prompt. The launch message in Codex contains the full link.
+Remove it before sharing the conversation. Use a trusted local browser.
+Avoid port forwarding.
 
 Board keeps the link key in the owner-only run directory. The browser reads
 it from the URL fragment, clears the fragment and sends it only in the

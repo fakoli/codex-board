@@ -65,8 +65,15 @@ the checkout and worker name. Runtime settings remain shared by the registry.
 
 ## Watch the run
 
-Open the private `viewer_url` from `start` in a browser on the same machine.
-Each run starts its own read-only viewer, including runs with `--more`.
+When you start a run with the Codex Board skill, the original private thread
+shows the session code, all selected plans in order and how many workers
+Board dispatched. Choose **Open live dashboard** on the machine running
+Board. Each run gets a read-only viewer, including runs with `--more`.
+
+The CLI returns JSON. Open the full `viewer_url` from `start`, including the
+fragment. Count entries in `dispatched` for the initial worker count. A run
+can start with zero workers even when `--jobs` allows more.
+
 Board leaves the browser closed until you open the link. To recover the link
 or restart a missing viewer without dispatching work, run
 

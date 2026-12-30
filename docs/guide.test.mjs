@@ -105,6 +105,16 @@ test("the viewer checklist covers offline commands and opt-in browser checks", (
   }
 });
 
+test("start announcements identify the dashboard and document viewer recovery", () => {
+  const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
+  requireText(skill, [
+    "after `start` succeeds", "original private Codex thread", "`session_code`", "`plans`",
+    "length of `dispatched`", "[Open live dashboard](viewer_url)", "viewer_error",
+    '"$board" web', "Dashboard unavailable",
+  ]);
+  requireText(docs["docs/operations.md"], ["Open live dashboard", "dispatched"]);
+});
+
 test("different threads can use the same checkout without sharing control", () => {
   const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
   for (const guide of [docs["docs/operations.md"], skill]) {

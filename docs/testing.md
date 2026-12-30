@@ -51,8 +51,11 @@ with separate files. Ask one author to post a question to the other and
 the other to answer it before asking Codex for a decision. Keep the
 [read-only link and all evidence private](security.md#private-viewer).
 
-1. Start both tasks together. Open the private `viewer_url` from `start`
-   locally. Confirm `"$board" web` returns the same link for the same active run.
+1. Start both tasks together in Codex. Check the first update against the
+   `start` result. Match `session_code`, every ID in `plans` in order and the
+   number of entries in `dispatched`. Click **Open live dashboard** locally
+   and match the tab to the update. Confirm `"$board" web` returns the same
+   private `viewer_url` for the same active run.
 2. Compare events, telemetry and Anvil rows with `messages --after 0`,
    `status` and the selected Anvil plans. Time a new post and a change in
    activity. Both should appear within five seconds in the foreground tab.
