@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const guides = [
   "README.md", "docs/changelog.md", "docs/contributing.md",
+  "docs/getting-started.md", "docs/licensing.md",
   "docs/security.md", "docs/testing.md", "docs/operations.md",
 ];
 const docs = Object.fromEntries(guides.map(file => [
@@ -30,10 +31,17 @@ test("all guides use local links and portable commands", () => {
   for (const [name, text] of Object.entries(docs)) {
     assert.match(text, /^# \S/);
     assert.doesNotMatch(text, /\.py\b|--allow-python-tests|\b[A-Z_]*API_KEY\s*=/);
-    for (const [, link] of text.matchAll(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+    for (const [, link] of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
       if (link.startsWith("https://")) continue;
-      const target = realpathSync(path.resolve(root, path.dirname(name), link));
+      const [file, anchor] = link.split("#");
+      const target = realpathSync(file ? path.resolve(root, path.dirname(name), file) : path.join(root, name));
       assert.ok(target.startsWith(root + path.sep), `${name} links outside the repository`);
+      if (anchor) {
+        const markdown = readFileSync(target, "utf8").replace(/```.*?```/gs, "");
+        const headings = [...markdown.matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) =>
+          title.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-"));
+        assert.ok(headings.includes(anchor), name + " has a broken link to " + link);
+      }
     }
   }
 });
@@ -78,7 +86,7 @@ test("operators and the installed skill can recover a retained author", () => {
 
 test("the marketplace skill and guide build the same local executable", () => {
   const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
-  for (const text of [skill, docs["README.md"]]) {
+  for (const text of [skill, docs["README.md"], docs["docs/getting-started.md"]]) {
     requireText(text, [
       "installedPath",
       '(cd "$root" && cargo build --locked --release --manifest-path board/Cargo.toml --target-dir board/target)',
@@ -149,4 +157,37 @@ test("offline checks and opt-in release trials stay distinct", () => {
   assert.equal(trial.allow_node_tests, true);
   assert.deepEqual(trial.allow_model, ["anvil/llm.primary"]);
   assert.equal(trial.anvil_origin, "https://router.example.invalid");
+});
+
+test("the first task starts with a claim-free preview", () => {
+  const guide = docs["docs/getting-started.md"];
+  requireText(guide, [
+    "codex plugin marketplace add fakoli/agent-plugins --json",
+    "codex plugin add codex-board@fakoli-agent-plugins --json",
+    "cargo run --locked --release --manifest-path board/Cargo.toml -- install",
+    "codex-board@codex-board", 'git -C "$root" rev-parse HEAD',
+    "--dry-run", '"$board" doctor', "anvil-rs prd list", "labels:T001",
+    '"$board" preview labels --jobs 1', "Stop before taking a claim",
+    "Workers dispatched", "Open live dashboard", "original Codex thread",
+    "independent reviewer", "integrate the checked commit", "`close`",
+  ]);
+  assert.ok(guide.indexOf("Stop before taking a claim") < guide.indexOf("Start labels"));
+  requireText(docs["docs/operations.md"], [
+    "codex plugin marketplace upgrade fakoli-agent-plugins --json",
+    'codex plugin remove codex-board@fakoli-agent-plugins', '"$board" uninstall',
+  ]);
+});
+
+test("the Board distribution keeps the MIT license and worker credit", () => {
+  const read = file => readFileSync(path.join(root, file), "utf8");
+  const license = read("LICENSE");
+  assert.equal(read("plugin/LICENSE"), license);
+  requireText(license, ["MIT License", "Copyright (c) 2026 Fakoli", "permission notice shall be included"]);
+  assert.equal(JSON.parse(read("plugin/package.json")).license, "MIT");
+  assert.match(read("board/Cargo.toml"), /^license = "MIT"$/m);
+  const notice = read("plugin/NOTICE");
+  requireText(notice, ["Codex Pi Coordination 0.5.0", "copyright (c) 2026 Fakoli", "MIT license"]);
+  const source = notice.match(/^Source: (https:\/\/github\.com\/fakoli\/agent-plugins\/tree\/[a-f0-9]{40}\/plugins\/codex-pi-coordination)$/m);
+  assert.ok(source);
+  requireText(docs["docs/licensing.md"], [source[1], "../LICENSE", "../plugin/LICENSE", "../plugin/NOTICE", "../board/Cargo.lock"]);
 });
