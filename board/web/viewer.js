@@ -91,14 +91,22 @@ function message(event) {
   return element("article", "", element("div", "byline", route(event), time), element("p", "", event.body), meta);
 }
 
+function workerState({phase, status}) {
+  // A recorded task phase can outlive its worker.
+  if (!["working", "waiting", "parked", "verifying"].includes(phase) ||
+      ["busy", "starting", "waiting"].includes(status)) return title(phase);
+  return status ? title(status) : "Unobserved";
+}
+
 function roster(rows) {
   const metric = (label, ms, warning = false) =>
     element("div", warning ? "metric warning" : "metric", duration(ms), element("small", "", label));
   const workers = rows.map(row => {
     const name = element("span", "", row.name, element("small", "", row.task_id), element("small", "code", row.attempt));
     const identity = element("div", "identity", avatar(row.name), name);
-    const state = element("div", "", title(row.phase));
-    const detail = [row.stage, row.status].filter(value => value && value !== row.phase).map(words);
+    const headline = workerState(row);
+    const state = element("div", "", headline);
+    const detail = [row.stage, row.phase, row.status].filter(value => value && title(value) !== headline).map(words);
     if (row.stage_elapsed_ms != null) detail.push(duration(row.stage_elapsed_ms));
     if (detail.length) state.append(element("small", "", [...new Set(detail)].join(" · ")));
     if (row.slot) state.append(element("small", "", "Slot " + words(row.slot)));
@@ -144,7 +152,7 @@ function plans(names, rows) {
 export function actorMap(workers, events) {
   const actors = new Map([["codex", {name: "codex", detail: "Coordinator"}]]);
   for (const worker of workers) actors.set(worker.attempt, {
-    name: worker.name, detail: title(worker.phase), task: worker.task_id
+    name: worker.name, detail: workerState(worker), task: worker.task_id
   });
   for (const event of events) {
     for (const [attempt, name] of [
@@ -275,7 +283,7 @@ function viewer() {
     const fresh = freshEvents(rows, seenThrough);
     const last = journalCursor(events);
     if (last != null) seenThrough = Math.max(seenThrough ?? 0, last);
-    const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, row.phase])]);
+    const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, workerState(row)])]);
     if (resized || signature !== current) {
       graph(telemetry.rows, rows, selected, fresh, select);
       if (!events.sampled_at) byId("latest").textContent = "Journal unavailable";

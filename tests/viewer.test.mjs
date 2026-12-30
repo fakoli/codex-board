@@ -158,6 +158,23 @@ test("queued posts show the original attempt and keep historical recipients as d
   assert.equal(actors.get("B2").name, "mira");
 });
 
+test("a recorded task phase can outlive its worker", () => {
+  for (const [phase, status, label] of [
+    ["working", "interrupted", "Interrupted"],
+    ["verifying", null, "Unobserved"],
+    ["parked", "closed", "Closed"],
+    ["waiting", "failed", "Failed"],
+    ["working", "new", "New"],
+    ["working", "busy", "Working"],
+    ["verifying", "starting", "Verifying"],
+    ["parked", "waiting", "Parked"],
+    ["done", null, "Done"],
+  ]) {
+    const worker = {...sample.telemetry.rows[0], phase, status};
+    assert.equal(actorMap([worker], []).get(worker.attempt).detail, label);
+  }
+});
+
 test("only animate the first post after observing an empty journal", () => {
   const empty = {sampled_at: sample.events.sampled_at, rows: []};
   const unavailable = {sampled_at: null, rows: []};
