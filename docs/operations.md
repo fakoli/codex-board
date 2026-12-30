@@ -22,10 +22,9 @@ Anvil before proceeding. Board never initializes or approves plans.
 "$board" start api client --jobs 2
 ```
 
-Start only the selected plans. Keep one active coordinator per project.
-`start` runs the first scheduling pass. After each change, `resume` advances
-ready assignments, verification and submission. A free slot can take new work
-while unrelated workers continue.
+Start only the selected plans. `start` runs the first scheduling pass. After
+each change, `resume` advances ready assignments, verification and submission.
+A free slot can take new work while unrelated workers continue.
 
 By default each author closes on handoff. For related work, opt in to
 keeping named authors available for this run. Check `more` in the preview
@@ -37,6 +36,32 @@ and use the same flag on `start`.
 ```
 
 `resume` honors the original selection. `close` releases retained processes.
+
+### Run two Codex threads in the same checkout
+
+Each thread can have one open run here. Preview each plan in its own thread.
+After approval, run only the command in that thread's row.
+
+| Codex thread | Preview | Start |
+| --- | --- | --- |
+| First | `"$board" preview api` | `"$board" start api` |
+| Second | `"$board" preview client` | `"$board" start client` |
+
+Codex supplies `CODEX_THREAD_ID` automatically. Match the ten hexadecimal
+characters in `session_code` and the ordered `plans` from `start` to the browser
+tab and page header. The code also identifies Codex on the map and in messages.
+It stays the same for that thread in this checkout and private registry.
+Each run has its own workers, messages and viewer. Anvil checks claims and
+file conflicts across all runs, even when both use the same worker name.
+
+Only the original thread can steer a run. Reopen it and use `"$board" status`
+and `"$board" web` before advancing work with `"$board" resume`. Keep the
+thread until you close the run. Deleting it can leave active claims without
+a coordinator. A new thread cannot take them over.
+
+A shell without a thread marker continues the existing `local` run for this
+checkout. All such shells share that run. Direct `worker` commands still use
+the checkout and worker name. Runtime settings remain shared by the registry.
 
 ## Watch the run
 
@@ -189,12 +214,12 @@ journal operation. The [installed trial](testing.md#measure-reply-latency)
 also times process startup. A delayed worker keeps its current assignment.
 Check the last activity and its age alongside the heartbeat.
 
-After a disconnect, active phases can finish. Further scheduling waits for
-Codex. Open the same project and registry, inspect `status`, `messages` and
-`worker list --all`, then compare them with the current Anvil claims. If a
-writer or lease is uncertain, preserve its branch and worktree. Resolve
-ownership in Anvil before releasing or retrying. Call `resume` for the next
-pass and repeat after each change.
+After a disconnect, active phases can finish. Scheduling waits for
+the original Codex thread. In the same checkout and registry, compare
+`status`, `messages` and `worker list --all` with current Anvil claims.
+If a writer or lease is uncertain, preserve its branch and worktree.
+Resolve ownership in Anvil before releasing or retrying. Call `resume`
+for the next pass and repeat after each change.
 
 If a verifier returns malformed output, Board blocks the submission. Inspect
 the reported reason and the frozen commit. Use `reverify` to request a new
@@ -270,7 +295,8 @@ unrelated files and installations.
 For a standalone upgrade, install the chosen revision with the same home and registry.
 The installer checks the registered version against its cached manifest and
 refuses unexpected files. Use the new binary path from the installer.
-For rollback, install from the previous trusted source revision using
+Before a rollback to a version without thread support, close each run from
+its own thread. Then install the previous trusted source revision using
 [Getting started](../README.md#getting-started). Keep Anvil and Pi settings
 intact. Check `doctor` and `status` in a fresh session before dispatching.
 If the older version cannot read the saved state, retain it for recovery.

@@ -105,6 +105,19 @@ test("the viewer checklist covers offline commands and opt-in browser checks", (
   }
 });
 
+test("different threads can use the same checkout without sharing control", () => {
+  const skill = readFileSync(path.join(root, "plugin/skills/codex-board/SKILL.md"), "utf8");
+  for (const guide of [docs["docs/operations.md"], skill]) {
+    requireText(guide, [
+      "CODEX_THREAD_ID", "session_code", "original thread", "local",
+      '"$board" start api', '"$board" start client', '"$board" status', '"$board" web',
+    ]);
+    assert.doesNotMatch(guide, /one\s+(?:active\s+)?coordinator\s+per\s+project/i);
+  }
+  requireText(docs["docs/security.md"], ["CODEX_THREAD_ID", "local account", "private registry"]);
+  requireText(docs["docs/testing.md"], ["same checkout", "same worker name", "50", "p95", "100 ms", "five seconds"]);
+});
+
 test("offline checks and opt-in release trials stay distinct", () => {
   requireText(docs["docs/testing.md"], [
     "cargo test --offline --locked --manifest-path board/Cargo.toml",

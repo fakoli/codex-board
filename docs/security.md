@@ -25,6 +25,25 @@ authorized local Anvil Serving configuration. This option lets the local
 Board reports selected timing and usage metadata. It omits prompts, request
 and session IDs, raw logs and connection details. Keep reports private.
 
+## Thread routing
+
+Board trusts the local account running Codex. Anyone who controls that account
+can change the process environment. Use separate accounts for untrusted users.
+Board stores the full digest of `CODEX_THREAD_ID` in the private registry
+for that checkout. It never stores the raw marker or passes it to workers.
+An invalid marker stops the command. When the marker is absent, shells share
+the previous `local` run.
+
+Only the original thread controls its run. Keep that thread available until
+`close`. Losing it does not transfer or release work. Normal lease rules apply.
+Direct workers and runtime configuration remain shared as described in the
+[operator guide](operations.md#run-two-codex-threads-in-the-same-checkout).
+
+The short code helps you recognize a tab. It grants no access. If two codes
+would match, the first thread keeps its code and the second gets another.
+Board stops before launch if it cannot reserve one. Rebuilding the registry
+can change codes.
+
 ## Private viewer
 
 The viewer listens on an available port on `127.0.0.1` for one run. Anyone

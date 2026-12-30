@@ -95,8 +95,9 @@ blocked. If no plans appear, check the project root and the plan status in
 Anvil. Board cannot create or approve plans. When you’re ready, tell Codex
 which plans to start.
 
-See the [operator guide](docs/operations.md) to reuse a worker, resume a run
-or remove the plugin. For a slow task, ask Codex to
+For independent runs in the same checkout, start plans from separate Codex
+threads. See the [operator guide](docs/operations.md) to reuse a worker, resume
+a run or remove the plugin. For a slow task, ask Codex to
 [diagnose the delay](docs/operations.md#diagnose-a-slow-worker) or run
 `"$board" diagnose api:T001` with your own task ID.
 
