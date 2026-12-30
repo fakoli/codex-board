@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesParticipant, freshEvents, taskSummary, actorMap, queuedNote } from "../board/web/viewer.js";
+import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -156,6 +156,15 @@ test("queued posts show the original attempt and keep historical recipients as d
   assert.equal(actors.get("cb786501").name, "mira");
   assert.equal(actors.get("cb786501").detail, "Attempt cb786501");
   assert.equal(actors.get("B2").name, "mira");
+});
+
+test("only animate the first post after observing an empty journal", () => {
+  const empty = {sampled_at: sample.events.sampled_at, rows: []};
+  const unavailable = {sampled_at: null, rows: []};
+  const first = sample.events.pending[0];
+  assert.deepEqual(freshEvents([first], journalCursor(empty)), [first]);
+  assert.deepEqual(freshEvents(sample.events.rows, journalCursor(unavailable)), []);
+  assert.deepEqual(freshEvents(sample.events.rows, journalCursor(sample.events)), []);
 });
 
 test("freshEvents returns strictly newer seqs ascending without duplicates", () => {

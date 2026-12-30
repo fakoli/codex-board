@@ -2,6 +2,10 @@ export function matchesParticipant(event, selected) {
   return !selected || [event.sender, event.recipient, event.original_recipient].includes(selected);
 }
 
+export function journalCursor(events) {
+  return events.rows.at(-1)?.seq ?? (events.sampled_at ? 0 : null);
+}
+
 export function freshEvents(rows, seenThrough) {
   if (seenThrough == null) return [];
   const newer = new Map();
@@ -269,7 +273,7 @@ function viewer() {
     }
     const rows = events.rows.filter(event => matchesParticipant(event, selected));
     const fresh = freshEvents(rows, seenThrough);
-    const last = events.rows.at(-1)?.seq;
+    const last = journalCursor(events);
     if (last != null) seenThrough = Math.max(seenThrough ?? 0, last);
     const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, row.phase])]);
     if (resized || signature !== current) {
