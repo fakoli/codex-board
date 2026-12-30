@@ -632,7 +632,10 @@ fn observe_projection_links_and_ack_independence() -> Result<()> {
         for field in ["seq", "at", "task", "sender", "recipient", "kind", "body"] {
             assert_eq!(row[field], original[field]);
         }
-        assert_eq!(row.as_object().unwrap().len(), 12);
+        assert_eq!(row.as_object().unwrap().len(), 13);
+        if row["queued_for_codex"] != true {
+            assert_eq!(row["original_attempt"], Value::Null);
+        }
         for key in ["attempt", "request_id", "reply_to", "id"] {
             assert!(row.get(key).is_none());
         }
@@ -645,7 +648,9 @@ fn observe_projection_links_and_ack_independence() -> Result<()> {
     for queued in &rows[5..] {
         assert_eq!(queued["queued_for_codex"], true);
         assert_eq!(queued["original_recipient"], "alice");
+        assert_eq!(queued["original_attempt"], &files::digest(b"a1")[..8]);
         assert_eq!(queued["recipient"], "codex");
+        assert_eq!(queued["recipient_attempt"], "codex");
     }
     journal.ack("bob", "b1", seq(&peer)?)?;
     assert_eq!(journal.viewer_events()?, view);

@@ -198,6 +198,7 @@ fn viewer_row(row: &Row<'_>) -> rusqlite::Result<Value> {
         "recipient_attempt":attempt_label(event["recipient_attempt"].as_str().unwrap()),
         "queued_for_codex":event["queued_for_codex"] == true,
         "original_recipient":event["original_recipient"],
+        "original_attempt":event["original_attempt"].as_str().map(attempt_label),
         "reply_seq":row.get::<_,Option<i64>>("reply_seq")?,
     }))
 }
