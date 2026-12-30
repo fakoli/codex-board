@@ -69,6 +69,12 @@ function route(event) {
   return element("span", "route", label(event.sender), element("span", "arrow", "→"), label(event.recipient));
 }
 
+export function queuedNote(event) {
+  const detail = ["Queued for Codex", "originally for " + event.original_recipient];
+  if (event.original_attempt) detail.push("attempt " + event.original_attempt);
+  return detail.join(" · ");
+}
+
 function message(event) {
   const time = element("time", "", clock(event.at));
   time.dateTime = time.title = event.at;
@@ -77,7 +83,7 @@ function message(event) {
   if (event.reply_seq) meta.append(element("span", "", "Reply to #" + event.reply_seq));
   const attempts = [event.sender_attempt, event.recipient_attempt].filter(id => id && id !== "codex");
   if (attempts.length) meta.append(element("span", "", "Attempt " + attempts.join(" → ")));
-  if (event.queued_for_codex) meta.append(element("span", "warning", "Queued for Codex · originally for " + event.original_recipient));
+  if (event.queued_for_codex) meta.append(element("span", "warning", queuedNote(event)));
   return element("article", "", element("div", "byline", route(event), time), element("p", "", event.body), meta);
 }
 
@@ -131,19 +137,27 @@ function plans(names, rows) {
 }
 
 // Nodes belong to attempts. A worker name may have several historical sessions.
-function graph(workers, events, selected, fresh, select) {
-  const map = byId("map");
-  const routes = byId("routes");
+export function actorMap(workers, events) {
   const actors = new Map([["codex", {name: "codex", detail: "Coordinator"}]]);
   for (const worker of workers) actors.set(worker.attempt, {
     name: worker.name, detail: title(worker.phase), task: worker.task_id
   });
   for (const event of events) {
-    for (const end of ["sender", "recipient"]) {
-      const attempt = event[end + "_attempt"];
-      if (!actors.has(attempt)) actors.set(attempt, {name: event[end], detail: "Attempt " + attempt});
+    for (const [attempt, name] of [
+      [event.sender_attempt, event.sender],
+      [event.recipient_attempt, event.recipient],
+      [event.original_attempt, event.original_recipient],
+    ]) {
+      if (attempt && !actors.has(attempt)) actors.set(attempt, {name, detail: "Attempt " + attempt});
     }
   }
+  return actors;
+}
+
+function graph(workers, events, selected, fresh, select) {
+  const map = byId("map");
+  const routes = byId("routes");
+  const actors = actorMap(workers, events);
   const width = map.clientWidth;
   const height = Math.max(246, (actors.size - 1) * 104 + 26);
   const box = Math.min(172, Math.floor(width * .36));

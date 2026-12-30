@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesParticipant, freshEvents, taskSummary } from "../board/web/viewer.js";
+import { matchesParticipant, freshEvents, taskSummary, actorMap, queuedNote } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -108,8 +108,6 @@ test("matchesParticipant matches falsy selections and peer or late-to-codex part
   const lateToCodex = {
     ...question,
     seq: 3,
-    sender: "atlas",
-    recipient: "codex",
     queued_for_codex: true,
     original_recipient: "ui",
   };
@@ -135,6 +133,29 @@ test("matchesParticipant matches falsy selections and peer or late-to-codex part
     events.filter((event) => matchesParticipant(event, "")).map((event) => event.seq),
     [1, 2, 3],
   );
+});
+
+test("queued posts show the original attempt and keep historical recipients as distinct actor nodes", () => {
+  const late = {
+    ...sample.events.pending[0],
+    seq: 3,
+    kind: "message",
+    queued_for_codex: true,
+    original_recipient: "mira",
+    original_attempt: "cb786501",
+  };
+  assert.equal(queuedNote(late), "Queued for Codex · originally for mira · attempt cb786501");
+  assert.equal(queuedNote({...late, original_attempt: null}), "Queued for Codex · originally for mira");
+
+  const workers = [
+    ...sample.telemetry.rows,
+    {...sample.telemetry.rows[0], name: "mira", attempt: "B2", task_id: "ui:T001"},
+  ];
+  const actors = actorMap(workers, [sample.events.rows[0], late]);
+  assert.deepEqual([...actors.keys()], ["codex", "A1", "B2", "cb786501"]);
+  assert.equal(actors.get("cb786501").name, "mira");
+  assert.equal(actors.get("cb786501").detail, "Attempt cb786501");
+  assert.equal(actors.get("B2").name, "mira");
 });
 
 test("freshEvents returns strictly newer seqs ascending without duplicates", () => {
