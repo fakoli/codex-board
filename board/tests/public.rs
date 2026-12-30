@@ -197,7 +197,7 @@ fn public_payload_and_plugin_are_clean() -> Result<()> {
 fn rejects_private_state_and_extra_runtime_files() {
     for path in WEB {
         assert!(
-            public_path(*path).is_ok(),
+            public_path(path).is_ok(),
             "approved web asset rejected: {path}"
         );
     }

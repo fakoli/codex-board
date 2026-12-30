@@ -161,6 +161,7 @@ test("taskSummary counts totals, done statuses, and blocked non-done tasks", () 
     blocked: 1,
   });
   assert.deepEqual(taskSummary([]), { total: 0, done: 0, blocked: 0 });
+  assert.equal(taskSummary([{status: "blocked", blockers: []}]).blocked, 1);
 
   const tasks = [
     { task_id: "api:T001", status: "claimed", blockers: [] },

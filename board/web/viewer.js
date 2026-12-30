@@ -12,7 +12,7 @@ export function freshEvents(rows, seenThrough) {
 export function taskSummary(tasks) {
   const done = tasks.filter(task => task.status === "done").length;
   const blocked = tasks.filter(task => task.status !== "done" &&
-    task.blockers.some(reason => reason !== task.status)).length;
+    (task.status === "blocked" || task.blockers.some(reason => reason !== task.status))).length;
   return {total: tasks.length, done, blocked};
 }
 
@@ -141,7 +141,7 @@ function graph(workers, events, selected, fresh, select) {
   for (const event of events) {
     for (const end of ["sender", "recipient"]) {
       const attempt = event[end + "_attempt"];
-      if (!actors.has(attempt)) actors.set(attempt, {name: event[end], detail: "Earlier · " + attempt});
+      if (!actors.has(attempt)) actors.set(attempt, {name: event[end], detail: "Attempt " + attempt});
     }
   }
   const width = map.clientWidth;
@@ -158,8 +158,9 @@ function graph(workers, events, selected, fresh, select) {
     actor.x = actors.size === 1 ? width / 2 : coordinator ? gap + box / 2 : width - gap - box / 2;
     actor.y = coordinator ? height / 2 : (index - .5) * height / (actors.size - 1);
     index++;
-    const button = element("button", "actor", avatar(actor.name), element("span", "",
-      element("strong", "", displayName(actor.name)), element("small", "", actor.detail)));
+    const label = element("span", "", element("strong", "", displayName(actor.name)), element("small", "", actor.detail));
+    if (actor.task) label.append(element("small", "code", actor.task));
+    const button = element("button", "actor", avatar(actor.name), label);
     button.dataset.attempt = id;
     button.dataset.color = color(actor.name);
     button.title = [displayName(actor.name), actor.task, coordinator ? "" : id].filter(Boolean).join(" · ");
@@ -259,6 +260,7 @@ function viewer() {
     const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, row.phase])]);
     if (resized || signature !== current) {
       graph(telemetry.rows, rows, selected, fresh, select);
+      if (!events.sampled_at) byId("latest").textContent = "Journal unavailable";
       signature = current;
     }
     const total = (events.omitted || 0) + events.rows.length;
