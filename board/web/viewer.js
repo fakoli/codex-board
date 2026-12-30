@@ -44,7 +44,10 @@ export function projectTelemetry(feed, now = Date.now()) {
 
 const byId = id => document.getElementById(id);
 const clock = date => new Date(date).toLocaleTimeString([], {hour12: false});
-const displayName = name => name === "codex" ? "Codex" : name;
+function displayName(name, code) {
+  if (name !== "codex") return name;
+  return code ? "Codex · " + code : "Codex";
+}
 const words = value => value ? value.replaceAll("_", " ") : "Unavailable";
 const title = value => words(value).replace(/^./, letter => letter.toUpperCase());
 const colors = new Map([["codex", 0]]);
@@ -86,19 +89,25 @@ function avatar(name) {
   return icon;
 }
 
-export function routeDestination(event) {
-  if (!event.queued_for_codex) return displayName(event.recipient);
-  return "Codex queue" + (event.original_recipient ? " · for " + displayName(event.original_recipient) : "");
+export function documentTitle(code, plans) {
+  return [code, plans.join(", "), "Codex Board"].join(" · ");
 }
 
-function route(event) {
-  const label = (name, text = displayName(name)) => {
+export function routeDestination(event, code) {
+  if (!event.queued_for_codex) return displayName(event.recipient, code);
+  return "Codex queue" + (code ? " · " + code : "") +
+    (event.original_recipient ? " · for " + displayName(event.original_recipient) : "");
+}
+
+function route(event, code) {
+  const label = (name, text) => {
     const node = element("b", "", text);
     node.dataset.color = color(name);
     return node;
   };
-  return element("span", "route", label(event.sender), element("span", "arrow", "→"),
-    label(event.recipient, routeDestination(event)));
+  const sender = displayName(event.sender, event.queued_for_codex ? null : code);
+  return element("span", "route", label(event.sender, sender), element("span", "arrow", "→"),
+    label(event.recipient, routeDestination(event, code)));
 }
 
 export function queuedNote(event) {
@@ -107,7 +116,7 @@ export function queuedNote(event) {
   return detail.join(" · ");
 }
 
-function message(event) {
+function message(event, code) {
   const time = element("time", "", clock(event.at));
   time.dateTime = time.title = event.at;
   const kind = element("span", "kind " + event.kind, title(event.kind));
@@ -116,7 +125,7 @@ function message(event) {
   const attempts = [event.sender_attempt, event.recipient_attempt].filter(id => id && id !== "codex");
   if (attempts.length) meta.append(element("span", "", "Attempt " + attempts.join(" → ")));
   if (event.queued_for_codex) meta.append(element("span", "warning", queuedNote(event)));
-  return element("article", "", element("div", "byline", route(event), time), element("p", "", event.body), meta);
+  return element("article", "", element("div", "byline", route(event, code), time), element("p", "", event.body), meta);
 }
 
 function workerState({phase, status, stale}) {
@@ -198,7 +207,7 @@ export function actorMap(workers, events) {
   return actors;
 }
 
-function graph(workers, events, selected, fresh, select) {
+function graph(workers, events, selected, fresh, select, code) {
   const map = byId("map");
   const routes = byId("routes");
   const actors = actorMap(workers, events);
@@ -217,11 +226,12 @@ function graph(workers, events, selected, fresh, select) {
     actor.y = coordinator ? height / 2 : (index - .5) * height / (actors.size - 1);
     index++;
     const label = element("span", "", element("strong", "", displayName(actor.name)), element("small", "", actor.detail));
+    if (coordinator && code) label.append(element("small", "session-code", code));
     if (actor.task) label.append(element("small", "code", actor.task));
     const button = element("button", "actor", avatar(actor.name), label);
     button.dataset.attempt = id;
     button.dataset.color = color(actor.name);
-    button.title = [displayName(actor.name), actor.task, coordinator ? "" : id].filter(Boolean).join(" · ");
+    button.title = [displayName(actor.name, code), actor.task, coordinator ? "" : id].filter(Boolean).join(" · ");
     button.setAttribute("aria-pressed", String(actor.name === selected));
     button.onclick = () => select(actor.name === selected ? "" : actor.name);
     Object.assign(button.style, {left: actor.x + "px", top: actor.y + "px", width: box + "px"});
@@ -265,7 +275,7 @@ function graph(workers, events, selected, fresh, select) {
     }
   }
   byId("latest").replaceChildren(...latest ? [
-    "Latest", route(latest), element("span", "code", "#" + latest.seq),
+    "Latest", route(latest, code), element("span", "code", "#" + latest.seq),
     title(latest.kind)
   ] : [selected ? "No messages for this participant" : "Waiting for the first message"]);
 }
@@ -328,7 +338,7 @@ function viewer() {
     if (last != null) seenThrough = Math.max(seenThrough ?? 0, last);
     const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, workerState(row)])]);
     if (resized || signature !== current) {
-      graph(telemetry.rows, rows, selected, fresh, select);
+      graph(telemetry.rows, rows, selected, fresh, select, snapshot.session_code);
       if (!events.sampled_at) byId("latest").textContent = "Journal unavailable";
       signature = current;
     }
@@ -341,7 +351,7 @@ function viewer() {
       const excess = events.pending_count - events.pending.length;
       pending.querySelector("summary").textContent = `${events.pending_count} awaiting an answer` +
         (excess ? ` · ${excess} older questions hidden` : "");
-      pending.querySelector("div").replaceChildren(...events.pending.map(message));
+      pending.querySelector("div").replaceChildren(...events.pending.map(event => message(event, snapshot.session_code)));
     }
 
     const unseen = freshEvents(rows, renderedThrough).length;
@@ -349,7 +359,7 @@ function viewer() {
     follow.setAttribute("aria-pressed", String(following));
     const windowKey = [selected, last, Boolean(events.sampled_at)].join();
     if (!following || (shown === windowKey && !resized)) return;
-    const entries = rows.map(message);
+    const entries = rows.map(event => message(event, snapshot.session_code));
     if (!entries.length) entries.push(element("p", "empty", events.sampled_at ?
       selected ? "No matching messages" : "No messages yet" : "Waiting for the journal"));
     if (events.omitted) entries.unshift(element("p", "empty", `${events.omitted} older messages omitted`));
@@ -376,6 +386,12 @@ function viewer() {
   function update(data) {
     const now = Date.now();
     const telemetry = projectTelemetry(data.telemetry, now);
+    if (!snapshot && data.session_code) {
+      const session = byId("session");
+      session.replaceChildren(element("span", "session-code", data.session_code), " · ", data.plans.join(", "));
+      session.hidden = false;
+      document.title = documentTitle(data.session_code, data.plans);
+    }
     snapshot = {...data, telemetry};
     document.querySelector("main").hidden = false;
     notice.hidden = true;

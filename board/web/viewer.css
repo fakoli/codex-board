@@ -1,6 +1,6 @@
 :root {
   --ink: #f0f2f4; --muted: #a6abb6; --sub: #9097a4; --line: #2b3038;
-  --base: #0e1014; --surface: #16191f; --accent: #c2f77e; --alert: #ffbe78;
+  --base: #0e1014; --surface: #16191f; --accent: #c2f77e; --alert: #ffbe78; --mint: #8fe6c8;
   --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   color: var(--ink); background: var(--base); font: 14px/1.45 system-ui, sans-serif;
   font-variant-numeric: tabular-nums; color-scheme: dark;
@@ -15,11 +15,13 @@ button:hover, select:hover {border-color: var(--muted)}
 header {border-bottom: 1px solid var(--line)}
 .bar, main, #notice {max-width: 1536px; padding-inline: clamp(14px,3.2vw,56px); margin: auto}
 .bar, .top, .route, .byline, .plan, .task, #latest, .identity {display: flex; align-items: center; gap: 10px; min-width: 0}
-.bar {height: 68px}
-.logo {width: 29px; color: var(--accent)}
-h1 {font-size: 18px; letter-spacing: -.7px; font-weight: 680}
-.subtitle {color: var(--muted); border-left: 1px solid #393e46; margin-left: 9px; padding-left: 19px; font-size: 14px}
-#connection {margin-left: auto; font-size: 13px; font-weight: 550; color: var(--alert)}
+.bar {min-height: 68px; padding-block: 10px}
+.logo {flex: none; width: 29px; color: var(--accent)}
+h1 {white-space: nowrap; font-size: 18px; letter-spacing: -.7px; font-weight: 680}
+.subtitle {color: var(--muted); border-left: 1px solid #393e46; margin-left: 9px; padding-left: 19px; font-size: 14px; min-width: 0; overflow-wrap: anywhere}
+.session-code {font: 12px/1.4 var(--mono); color: var(--mint); letter-spacing: .02em}
+.subtitle .session-code {font-weight: 600; padding: 3px 7px; border-radius: 5px; background: #19332f; white-space: nowrap}
+#connection {white-space: nowrap; margin-left: auto; font-size: 13px; font-weight: 550; color: var(--alert)}
 #connection.live {color: var(--accent)}
 #connection::before, .state::before {content: ""; display: inline-block; height: 7px; width: 7px; margin: 0 7px 1px 0; background: currentColor; border-radius: 50%}
 time, .count, .meta, .code, #summary {font: 12px/1.5 var(--mono); color: var(--muted)}
@@ -47,6 +49,7 @@ h2 {font-size: 17px; font-weight: 610; letter-spacing: -.34px}
 .actor span, .identity span {display: block; min-width: 0}
 .actor strong, .actor small {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 .actor small {color: var(--muted); margin-top: 2px; font-size: 12px}
+.actor small.session-code {color: var(--mint); overflow: visible; text-overflow: clip}
 .avatar {flex: none; width: 34px; height: 34px; padding: 6px; color: var(--tone); background: color-mix(in srgb,var(--tone) 12%,transparent); border-radius: 9px}
 #latest {min-height: 43px; border-top: 1px solid var(--line); padding: 10px 20px; color: var(--muted); font-size: 12px; flex-wrap: wrap}
 .route {gap: 7px; flex-wrap: wrap; overflow-wrap: anywhere}
@@ -104,13 +107,13 @@ progress::-moz-progress-bar {background: var(--accent)}
   .worker .metric {grid-column: span 2; border-top: 1px solid var(--line); padding-top: 7px}
 }
 @media(max-width:910px) {
-
   main {grid-template-columns: minmax(0,1fr); gap: 14px; padding-top: 16px}
   #messages {grid-area: auto; position: static; height: min(67dvh,650px)}
 }
 @media(max-width:640px) {
-  .subtitle, #updated {display: none}
-  .bar {height: 57px}
+  #updated {display: none}
+  .bar {min-height: 57px; flex-wrap: wrap; row-gap: 8px; padding-block: 13px}
+  .subtitle {order: 10; flex-basis: 100%; border-left: 0; margin-left: 0; padding-left: 0; padding-top: 8px; border-top: 1px solid var(--line)}
   .top {padding: 11px 14px; min-height: 54px; gap: 6px}
   h2 {font-size: 15px}
   .actor {padding: 9px; gap: 6px; font-size: 12px}

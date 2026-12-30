@@ -40,7 +40,7 @@ pub fn link(root: &Path, repo: &Path) -> Result<Value> {
     let board = Board::selected_view(root, repo)
         .map_err(|_| anyhow::anyhow!("No active run in this checkout"))?;
     let url = open(&board).map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-    Ok(json!({"viewer_url":url}))
+    Ok(board.with_session(json!({"viewer_url":url})))
 }
 
 fn open(board: &Board) -> Result<String> {

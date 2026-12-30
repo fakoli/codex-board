@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination, feedFresh, projectTelemetry } from "../board/web/viewer.js";
+import { documentTitle, matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination, feedFresh, projectTelemetry } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -133,6 +133,17 @@ test("matchesParticipant matches falsy selections and peer or late-to-codex part
     events.filter((event) => matchesParticipant(event, "")).map((event) => event.seq),
     [1, 2, 3],
   );
+});
+
+test("the tab starts with the session code and only coordinator routes gain it", () => {
+  const code = "012345abcd";
+  assert.equal(documentTitle(code, ["ui", "api"]), "012345abcd · ui, api · Codex Board");
+  assert.equal(documentTitle("local", ["api"]), "local · api · Codex Board");
+  const question = sample.events.pending[0];
+  assert.equal(routeDestination(question, code), "Codex · 012345abcd");
+  assert.equal(routeDestination({...question, queued_for_codex: true, original_recipient: "mira"}, code),
+    "Codex queue · 012345abcd · for mira");
+  assert.equal(routeDestination({...question, recipient: "atlas"}, code), "atlas");
 });
 
 test("queued posts show the original attempt and keep historical recipients as distinct actor nodes", () => {

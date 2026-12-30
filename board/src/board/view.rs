@@ -14,7 +14,7 @@ impl Board {
     }
 
     pub(crate) fn viewer_header(&self) -> Value {
-        json!({"plans":self.run.plans,"paused":self.run.paused})
+        self.with_session(json!({"paused":self.run.paused}))
     }
 
     pub(crate) fn viewer_tasks(&self) -> Result<Value> {

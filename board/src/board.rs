@@ -343,9 +343,19 @@ impl Board {
         Ok((record, lock.is_none()))
     }
 
+    pub(crate) fn with_session(&self, mut value: Value) -> Value {
+        value["session_code"] = json!(
+            self.run
+                .session
+                .as_ref()
+                .map_or("local", |session| session.code.as_str())
+        );
+        value["plans"] = json!(self.run.plans);
+        value
+    }
     pub fn messages(&self, after: Option<u64>, limit: usize) -> Result<Value> {
         let events = self.journal.events("codex", "codex", after, limit)?;
-        Ok(json!({"run_id":self.run.id,"events":events}))
+        Ok(self.with_session(json!({"run_id":self.run.id,"events":events})))
     }
     pub fn ack(&self, seq: u64) -> Result<Value> {
         self.journal.ack("codex", "codex", seq)?;
@@ -875,9 +885,7 @@ impl Board {
             dispatch::launch(self, &mut record, stage)?;
             launched.push(json!({"task_id":task,"name":record["name"],"attempt":record["attempt"],"phase":stage}));
         }
-        Ok(
-            json!({"run_id":next.id,"more":next.slots.is_some(),"paused":false,"dispatched":launched,"held":holds,"skipped":refused}),
-        )
+        Ok(self.with_session(json!({"run_id":next.id,"more":next.slots.is_some(),"paused":false,"dispatched":launched,"held":holds,"skipped":refused})))
     }
 
     fn offer(&self, offer: &Value, name: &str) -> Result<Value> {
@@ -1097,12 +1105,10 @@ impl Board {
         let mut measured = timing::report(&[], &timings);
         measured["cli"] = json!({"measurement":"external release trial"});
         measured["handler_ms"] = self.handler_summary()?;
-        Ok(
-            json!({"run_id":self.run.id,"plans":self.run.plans,"paused":self.run.paused,"closed":self.run.closed,
+        Ok(self.with_session(json!({"run_id":self.run.id,"paused":self.run.paused,"closed":self.run.closed,
             "more":self.run.slots.is_some(),"slots":self.roster()?,
             "jobs":self.run.jobs,"current":current,"base":base,"tasks":rows,"questions":self.questions()?,
-            "timing":measured}),
-        )
+            "timing":measured})))
     }
 }
 

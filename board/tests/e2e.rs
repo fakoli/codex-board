@@ -407,6 +407,16 @@ fn viewer_recovers_without_dispatch_and_ends_with_its_run() -> Result<()> {
             v["anvil"]["available"] == true && v["events"]["available"] == true
         })?;
         assert_eq!(data["anvil"]["rows"][0]["task_id"], "demo:T001");
+        for response in [
+            &first,
+            &data,
+            &cli.run(&["status"])?,
+            &cli.run(&["messages"])?,
+        ] {
+            assert_eq!(response["session_code"], "local");
+            assert_eq!(response["plans"], json!(["demo"]));
+        }
+        assert_eq!(view_get(url, Some("local"))?.0, 403);
         assert_eq!(data["telemetry"]["rows"], json!([]));
         let parent = fixture
             .root
@@ -449,6 +459,10 @@ fn viewer_recovers_without_dispatch_and_ends_with_its_run() -> Result<()> {
         assert!(restored.get("viewer_error").is_none() && restored.get("viewer_url").is_none());
         let web = cli.run(&["web"])?;
         let renewed = viewer_url(&web)?;
+        for response in [&web, &restored, &view_get(renewed, None)?.1] {
+            assert_eq!(response["session_code"], "local");
+            assert_eq!(response["plans"], json!(["demo"]));
+        }
         let old_key = viewer_parts(url)?.1;
         assert_eq!(view_get(renewed, Some(old_key))?.0, 403);
         thread::scope(|threads| {
@@ -507,15 +521,30 @@ fn separate_codex_threads_own_independent_runs() -> Result<()> {
         assert!(first_key != second_key);
         assert_eq!(view_get(first_url, Some(second_key))?.0, 403);
         assert_eq!(view_get(second_url, Some(first_key))?.0, 403);
-        for (thread, started) in [(ALPHA, &first), (BETA, &second)] {
+        assert_ne!(first["session_code"], second["session_code"]);
+        let alpha = codex_board::files::digest(ALPHA.as_bytes());
+        let beta = codex_board::files::digest(BETA.as_bytes());
+        for (thread, started, code) in [(ALPHA, &first, &alpha[..10]), (BETA, &second, &beta[..10])]
+        {
             assert_eq!(started["dispatched"], json!([]));
             let status = cli.run_as(thread, &["status"])?;
             assert_eq!(status["run_id"], started["run_id"]);
             let web = cli.run_as(thread, &["web"])?;
             assert!(viewer_url(&web)? == viewer_url(started)?);
             let data = wait_view(viewer_url(&web)?, |v| v["anvil"]["available"] == true)?;
-            for value in [started, &status, &web, &data] {
-                assert_absent(value, &[ALPHA.into(), BETA.into()]);
+            let messages = cli.run_as(thread, &["messages"])?;
+            let resumed = cli.run_as(thread, &["resume"])?;
+            assert_eq!(view_get(viewer_url(started)?, Some(code))?.0, 403);
+            for value in [started, &status, &web, &data, &messages, &resumed] {
+                assert_eq!(value["session_code"], code);
+                assert_eq!(value["plans"], json!(["demo"]));
+                assert_absent(
+                    value,
+                    &[ALPHA.into(), BETA.into(), alpha.clone(), beta.clone()],
+                );
+                let mut outside_link = value.clone();
+                outside_link.as_object_mut().unwrap().remove("viewer_url");
+                assert_absent(&outside_link, &[first_key.into(), second_key.into()]);
             }
             assert!(start(thread).is_err());
         }
@@ -536,6 +565,7 @@ fn separate_codex_threads_own_independent_runs() -> Result<()> {
         wait_dropped(first_url)?;
         let replacement = start(ALPHA)?;
         assert_ne!(replacement["run_id"], first["run_id"]);
+        assert_eq!(replacement["session_code"], first["session_code"]);
         assert_eq!(view_get(viewer_url(&replacement)?, Some(first_key))?.0, 403);
         assert_eq!(cli.run_as(BETA, &["status"])?["run_id"], second["run_id"]);
         assert_eq!(view_get(second_url, None)?.0, 200);
@@ -787,6 +817,7 @@ fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
         assert_eq!(preview["more"], true);
         let start = select("start")?;
         assert_eq!(start["more"], true);
+        assert_eq!(start["plans"], json!(["one", "two"]));
         let opened = viewer_url(&start)?.to_owned();
         let web = cli.run(&["web"])?;
         let recovered = viewer_url(&web)?.to_owned();
