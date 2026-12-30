@@ -1,0 +1,358 @@
+export function matchesParticipant(event, selected) {
+  return !selected || [event.sender, event.recipient, event.original_recipient].includes(selected);
+}
+
+export function freshEvents(rows, seenThrough) {
+  if (seenThrough == null) return [];
+  const newer = new Map();
+  for (const event of rows) if (event.seq > seenThrough) newer.set(event.seq, event);
+  return [...newer.values()].sort((a, b) => a.seq - b.seq);
+}
+
+export function taskSummary(tasks) {
+  const done = tasks.filter(task => task.status === "done").length;
+  const blocked = tasks.filter(task => task.status !== "done" &&
+    task.blockers.some(reason => reason !== task.status)).length;
+  return {total: tasks.length, done, blocked};
+}
+
+const byId = id => document.getElementById(id);
+const clock = date => new Date(date).toLocaleTimeString([], {hour12: false});
+const displayName = name => name === "codex" ? "Codex" : name;
+const words = value => value ? value.replaceAll("_", " ") : "Unavailable";
+const title = value => words(value).replace(/^./, letter => letter.toUpperCase());
+const colors = new Map([["codex", 0]]);
+function color(name) {
+  if (!colors.has(name)) colors.set(name, (colors.size - 1) % 5 + 1);
+  return colors.get(name);
+}
+
+function duration(ms) {
+  if (ms == null) return "Unknown";
+  if (ms < 1000) return "<1s";
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+// Journal text and task titles are user data. Only append text nodes.
+function element(tag, className, ...children) {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.append(...children);
+  return node;
+}
+
+function vector(tag, attributes) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return node;
+}
+
+function avatar(name) {
+  const icon = vector("svg", {viewBox: "0 0 24 24", class: "avatar", "aria-hidden": "true"});
+  icon.dataset.color = color(name);
+  const shape = name === "codex" ? "M4 7l5 5-5 5m8 0h8" :
+    "M12 6V3m-1 0h2M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2ZM9 12v3m6-3v3";
+  icon.append(vector("path", {d: shape, stroke: "currentColor", fill: "none",
+    "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round"}));
+  return icon;
+}
+
+function route(event) {
+  const label = name => {
+    const node = element("b", "", displayName(name));
+    node.dataset.color = color(name);
+    return node;
+  };
+  return element("span", "route", label(event.sender), element("span", "arrow", "→"), label(event.recipient));
+}
+
+function message(event) {
+  const time = element("time", "", clock(event.at));
+  time.dateTime = time.title = event.at;
+  const kind = element("span", "kind " + event.kind, title(event.kind));
+  const meta = element("div", "meta", kind, element("span", "", `#${event.seq}`), element("span", "", event.task));
+  if (event.reply_seq) meta.append(element("span", "", "Reply to #" + event.reply_seq));
+  const attempts = [event.sender_attempt, event.recipient_attempt].filter(id => id && id !== "codex");
+  if (attempts.length) meta.append(element("span", "", "Attempt " + attempts.join(" → ")));
+  if (event.queued_for_codex) meta.append(element("span", "warning", "Queued for Codex · originally for " + event.original_recipient));
+  return element("article", "", element("div", "byline", route(event), time), element("p", "", event.body), meta);
+}
+
+function roster(rows) {
+  const metric = (label, ms, warning = false) =>
+    element("div", warning ? "metric warning" : "metric", duration(ms), element("small", "", label));
+  const workers = rows.map(row => {
+    const name = element("span", "", row.name, element("small", "", row.task_id), element("small", "code", row.attempt));
+    const identity = element("div", "identity", avatar(row.name), name);
+    const state = element("div", "", title(row.phase));
+    const detail = [row.stage, row.status].filter(value => value && value !== row.phase).map(words);
+    if (row.stage_elapsed_ms != null) detail.push(duration(row.stage_elapsed_ms));
+    if (detail.length) state.append(element("small", "", [...new Set(detail)].join(" · ")));
+    if (row.slot) state.append(element("small", "", "Slot " + words(row.slot)));
+    if (row.submitted) state.append(element("small", "", "Submitted"));
+    if (row.delayed) state.append(element("span", "warning", "Delayed"));
+    const stale = row.heartbeat_age_ms >= 5000;
+    return element("div", "worker", identity, state, metric("Elapsed", row.elapsed_ms),
+      metric("Last activity", row.activity_age_ms, row.delayed), metric(stale ? "Stale heartbeat" : "Heartbeat", row.heartbeat_age_ms, stale));
+  });
+  byId("worker-count").textContent = rows.length;
+  byId("roster").replaceChildren(...workers.length ? workers : [element("p", "empty", "No assigned workers yet")]);
+}
+
+function plans(names, rows) {
+  const {done, total, blocked} = taskSummary(rows);
+  byId("summary").textContent = `${done} / ${total} done · ${blocked} blocked`;
+  const items = [];
+  for (const name of names) {
+    const tasks = rows.filter(row => row.prd_id === name);
+    const counts = taskSummary(tasks);
+    const bar = element("progress", "");
+    bar.setAttribute("aria-label", name + " tasks completed");
+    bar.max = counts.total || 1;
+    bar.value = counts.done;
+    items.push(element("div", "plan", element("h3", "", name), bar,
+      element("span", "code", `${counts.done}/${counts.total}`)));
+    for (const task of tasks) {
+      const info = element("div", "", element("span", "code", task.task_id), task.title || "");
+      const detail = [];
+      if (task.blockers.length) detail.push("Blocked by " + task.blockers.join(", "));
+      else if (task.dependencies.length) detail.push("Depends on " + task.dependencies.join(", "));
+      if (task.status === "done") detail.push(task.integrated == null ? "Integration unknown" :
+        task.integrated ? "Integrated" : "Awaiting integration");
+      detail.push("Next · " + words(task.next_step));
+      info.append(element("small", "", detail.join("  /  ")));
+      items.push(element("div", "task", info, element("span", "state " + task.status, title(task.status))));
+    }
+  }
+  byId("tasks").replaceChildren(...items);
+}
+
+// Nodes belong to attempts. A worker name may have several historical sessions.
+function graph(workers, events, selected, fresh, select) {
+  const map = byId("map");
+  const routes = byId("routes");
+  const actors = new Map([["codex", {name: "codex", detail: "Coordinator"}]]);
+  for (const worker of workers) actors.set(worker.attempt, {
+    name: worker.name, detail: title(worker.phase), task: worker.task_id
+  });
+  for (const event of events) {
+    for (const end of ["sender", "recipient"]) {
+      const attempt = event[end + "_attempt"];
+      if (!actors.has(attempt)) actors.set(attempt, {name: event[end], detail: "Earlier · " + attempt});
+    }
+  }
+  const width = map.clientWidth;
+  const height = Math.max(246, (actors.size - 1) * 104 + 26);
+  const box = Math.min(172, Math.floor(width * .36));
+  const gap = Math.max(14, Math.min(74, width * .09));
+  const focused = document.activeElement?.dataset.attempt;
+  map.style.height = height + "px";
+  map.replaceChildren(routes);
+  routes.replaceChildren();
+  let index = 0;
+  for (const [id, actor] of actors) {
+    const coordinator = id === "codex";
+    actor.x = actors.size === 1 ? width / 2 : coordinator ? gap + box / 2 : width - gap - box / 2;
+    actor.y = coordinator ? height / 2 : (index - .5) * height / (actors.size - 1);
+    index++;
+    const button = element("button", "actor", avatar(actor.name), element("span", "",
+      element("strong", "", displayName(actor.name)), element("small", "", actor.detail)));
+    button.dataset.attempt = id;
+    button.dataset.color = color(actor.name);
+    button.title = [displayName(actor.name), actor.task, coordinator ? "" : id].filter(Boolean).join(" · ");
+    button.setAttribute("aria-pressed", String(actor.name === selected));
+    button.onclick = () => select(actor.name === selected ? "" : actor.name);
+    Object.assign(button.style, {left: actor.x + "px", top: actor.y + "px", width: box + "px"});
+    map.append(button);
+    if (focused === id) button.focus({preventScroll: true});
+  }
+
+  const latest = events.at(-1);
+  const moving = new Set(fresh.map(event => event.seq));
+  const directions = new Map();
+  for (const event of events) directions.set(event.sender_attempt + ":" + event.recipient_attempt, event);
+  for (const event of directions.values()) {
+    const from = actors.get(event.sender_attempt);
+    const to = actors.get(event.recipient_attempt);
+    const forward = event.sender === "codex";
+    const self = from === to;
+    const peer = !forward && event.recipient !== "codex";
+    const side = peer || forward ? 1 : -1;
+    const endSide = self ? side : peer ? 1 : -side;
+    // Opposite directions use different ports on each participant.
+    const x = from.x + side * box / 2;
+    const y = from.y + (forward || (peer && from.y < to.y) ? -9 : 9);
+    const endX = to.x + endSide * (box / 2 + 2);
+    const endY = self ? to.y + 9 : to.y + (forward || (peer && from.y < to.y) ? -9 : 9);
+    const bend = self ? gap : peer ? gap * (from.y < to.y ? 1.12 : .63) : Math.abs(endX - x) * .48;
+    const path = `M${x} ${y} C${x + side * bend} ${y} ${endX + endSide * bend} ${endY} ${endX} ${endY}`;
+    const group = vector("g", {fill: "var(--tone)", opacity: event === latest || moving.has(event.seq) ? 1 : .5});
+    group.dataset.color = color(event.sender);
+    group.append(vector("path", {d: path, fill: "none", stroke: "var(--tone)", "stroke-width": 1.6}));
+    group.append(vector("path", {d: `M${endX} ${endY}l${endSide * 8} -4v8Z`}));
+    routes.append(group);
+    if (moving.has(event.seq) && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const dot = vector("circle", {r: 4});
+      const motion = vector("animateMotion", {path, dur: "1s", begin: "indefinite"});
+      motion.onend = () => dot.remove();
+      dot.append(motion);
+      group.append(dot);
+      motion.beginElement();
+    }
+  }
+  byId("latest").replaceChildren(...latest ? [
+    "Latest", route(latest), element("span", "code", "#" + latest.seq),
+    latest.queued_for_codex ? "Queued for Codex" : title(latest.kind)
+  ] : [selected ? "No messages for this participant" : "Waiting for the first message"]);
+}
+
+function viewer() {
+  const key = location.hash.slice(1);
+  history.replaceState(null, "", "/");
+  const stream = byId("stream");
+  const follow = byId("follow");
+  const filter = byId("filter");
+  const connection = byId("connection");
+  const notice = byId("notice");
+  let snapshot, seenThrough, renderedThrough, signature, shown, timer, planRead;
+  let following = true;
+  let loading = false;
+
+  function disconnected(label, detail) {
+    connection.className = "";
+    connection.textContent = label;
+    notice.hidden = false;
+    notice.textContent = detail + " Use codex-board web for a private link to an active run.";
+  }
+
+  function select(name) {
+    filter.value = name;
+    following = true;
+    shown = null;
+    render();
+  }
+
+  function render(resized = false) {
+    if (!snapshot) return;
+    const {telemetry, events} = snapshot;
+    const selected = filter.value;
+    const participants = new Set(["codex", ...telemetry.rows.map(row => row.name)]);
+    for (const event of events.rows) {
+      participants.add(event.sender);
+      participants.add(event.recipient);
+      if (event.original_recipient) participants.add(event.original_recipient);
+    }
+    if (selected) participants.add(selected);
+    if ([...participants].join() !== filter.dataset.names) {
+      filter.dataset.names = [...participants].join();
+      filter.replaceChildren(new Option("All participants", ""));
+      for (const name of participants) filter.add(new Option(displayName(name), name));
+      filter.value = selected;
+    }
+    const rows = events.rows.filter(event => matchesParticipant(event, selected));
+    const fresh = freshEvents(rows, seenThrough);
+    const last = events.rows.at(-1)?.seq;
+    if (last != null) seenThrough = Math.max(seenThrough ?? 0, last);
+    const current = JSON.stringify([last, Boolean(events.sampled_at), selected, telemetry.rows.map(row => [row.attempt, row.phase])]);
+    if (resized || signature !== current) {
+      graph(telemetry.rows, rows, selected, fresh, select);
+      signature = current;
+    }
+    const total = (events.omitted || 0) + events.rows.length;
+    byId("total").textContent = events.sampled_at ? total : "—";
+    const pending = byId("pending");
+    pending.hidden = !events.pending_count;
+    if (!pending.hidden && pending.dataset.last !== String(last)) {
+      pending.dataset.last = String(last);
+      const excess = events.pending_count - events.pending.length;
+      pending.querySelector("summary").textContent = `${events.pending_count} awaiting an answer` +
+        (excess ? ` · ${excess} older questions hidden` : "");
+      pending.querySelector("div").replaceChildren(...events.pending.map(message));
+    }
+
+    const unseen = freshEvents(rows, renderedThrough).length;
+    follow.textContent = following ? "Following" : unseen ? `${unseen} new · Follow` : "Follow";
+    follow.setAttribute("aria-pressed", String(following));
+    const windowKey = [selected, last, Boolean(events.sampled_at)].join();
+    if (!following || (shown === windowKey && !resized)) return;
+    const entries = rows.map(message);
+    if (!entries.length) entries.push(element("p", "empty", events.sampled_at ?
+      selected ? "No matching messages" : "No messages yet" : "Waiting for the journal"));
+    if (events.omitted) entries.unshift(element("p", "empty", `${events.omitted} older messages omitted`));
+    stream.replaceChildren(...entries);
+    stream.scrollTop = stream.scrollHeight;
+    renderedThrough = last ?? 0;
+    shown = windowKey;
+  }
+
+  filter.onchange = () => select(filter.value);
+  follow.onclick = () => {
+    following = !following;
+    shown = null;
+    render();
+  };
+  stream.onscroll = () => {
+    if (following && stream.scrollHeight - stream.clientHeight - stream.scrollTop > 12) {
+      following = false;
+      render();
+    }
+  };
+  new ResizeObserver(() => render(true)).observe(byId("map").parentElement);
+
+  function update(data) {
+    snapshot = data;
+    document.querySelector("main").hidden = false;
+    notice.hidden = true;
+    let healthy = true;
+    for (const [id, label] of [["events","Journal"], ["telemetry","Telemetry"], ["anvil","Anvil State"]]) {
+      const feed = data[id];
+      const signal = byId(id + "-state");
+      const age = feed.sampled_at && Date.now() - feed.sampled_at;
+      signal.hidden = Boolean(feed.available && feed.sampled_at && age < 5000);
+      if (!signal.hidden) {
+        healthy = false;
+        signal.textContent = label + (feed.sampled_at ? " stale · last read " + duration(age) + " ago" :
+          " unavailable · never observed");
+      }
+    }
+    connection.textContent = data.paused ? "Run paused" : healthy ? "Live" : "Partial data";
+    connection.className = !data.paused && healthy ? "live" : "";
+    byId("updated").textContent = clock(Date.now());
+    if (data.telemetry.sampled_at) roster(data.telemetry.rows);
+    else byId("worker-count").textContent = "—";
+    if (!data.anvil.sampled_at) byId("summary").textContent = "—";
+    else if (planRead !== data.anvil.sampled_at) {
+      plans(data.plans, data.anvil.rows);
+      planRead = data.anvil.sampled_at;
+    }
+    render();
+  }
+
+  async function refresh() {
+    if (loading) return;
+    clearTimeout(timer);
+    if (!key) return disconnected("Link required", "Open the complete link from Board.");
+    loading = true;
+    try {
+      const response = await fetch("/api/view", {
+        headers: {Authorization: "Bearer " + key}, credentials: "omit", cache: "no-store",
+        mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(3000)
+      });
+      if (response.status === 403) return disconnected("Access ended", "The link is no longer valid.");
+      if (!response.ok) throw new Error();
+      update(await response.json());
+    } catch {
+      disconnected("Reconnecting", "The run may have closed. Any visible data is stale.");
+    } finally {
+      loading = false;
+    }
+    timer = setTimeout(refresh, 1000);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  refresh();
+}
+
+if (typeof document !== "undefined") viewer();
