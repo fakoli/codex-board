@@ -716,6 +716,72 @@ fn viewer_limits_and_pending_counts() -> Result<()> {
 }
 
 #[test]
+fn viewer_event_json_stays_within_feed_budget() -> Result<()> {
+    let workspace = tempdir()?;
+    let directory = workspace.path().canonicalize()?.join("journal");
+    let journal = Journal::open(&directory, PROJECT, RUN)?;
+    bind(&journal, "author", "attempt-raw", 1)?;
+    let _guard = journal.coordinator()?;
+    let question_body = "🎯".repeat(4000);
+    for index in 0..25 {
+        journal.post(
+            "codex",
+            "codex",
+            "author",
+            "question",
+            &question_body,
+            &format!("q-{index}"),
+            None,
+        )?;
+    }
+    let message_body = "\u{0001}".repeat(4000);
+    for index in 0..70 {
+        journal.post(
+            "author",
+            "attempt-raw",
+            "codex",
+            "progress",
+            &message_body,
+            &format!("m-{index}"),
+            None,
+        )?;
+    }
+    let mut feed = journal.viewer_events()?;
+    feed["sampled_at"] = json!(u64::MAX);
+    feed["available"] = json!(true);
+    let bytes = serde_json::to_vec(&feed)?.len();
+    assert!(bytes <= 1024 * 1024, "event feed bytes {bytes}");
+
+    let rows = feed["rows"].as_array().context("rows")?;
+    let omitted = feed["omitted"].as_u64().context("omitted")?;
+    assert!(!rows.is_empty() && omitted > 25);
+    assert!(
+        rows.iter()
+            .map(seq)
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .eq(omitted + 1..=95)
+    );
+    assert!(rows.iter().all(|row| row["body"] == message_body));
+    assert_eq!(feed["pending_count"], 25);
+    let pending = feed["pending"].as_array().context("pending")?;
+    assert!(
+        pending
+            .iter()
+            .map(seq)
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .eq(6..=25)
+    );
+    assert!(
+        pending
+            .iter()
+            .all(|question| question["body"] == question_body)
+    );
+    Ok(())
+}
+
+#[test]
 fn retired_attempt_question_no_longer_pending() -> Result<()> {
     let workspace = tempdir()?;
     let directory = workspace.path().canonicalize()?.join("journal");
