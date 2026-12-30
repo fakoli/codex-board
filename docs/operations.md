@@ -5,6 +5,14 @@ Use the installed Codex Board skill in the selected checkout. For direct command
 Put `--project PATH` and `--root PATH` before a command to select a checkout
 and owner-only registry explicitly. Keep both fixed when resuming work.
 
+## Recover common blockers
+
+| Symptom | Next step |
+| --- | --- |
+| Setup fails | Match the loaded skill to [one installation](getting-started.md). Check the selected alias in the Pi catalog and [preview the configuration](getting-started.md#choose-a-provider). Stop if isolation fails or the model is missing. |
+| No ready tasks | Check `anvil-rs prd list` in this checkout. Confirm the intended revision is approved and planned. Inspect dependencies and active claims. If a prerequisite was submitted, check whether its commit has reached the task’s base. Preview again after the blocker clears. |
+| Dashboard unavailable | Ask for `web` in the original Codex thread. Compare the session code and plans. If it still fails, use `status` and `messages` to follow progress. Never repeat `start` to get a link. |
+
 ## Select work
 
 ```sh
@@ -87,7 +95,7 @@ Check `status` and try `web` again. Keep the [link and messages private](securit
 
 | View | What to look for |
 | --- | --- |
-| Message flow | Select a participant to filter the latest 100 messages. Arrows show recorded directions. Moving dots mark new posts. A late post queued for Codex stays out of the next attempt. |
+| Message flow | Filter up to 100 recent messages by participant. Large messages can shorten this view. The count of older messages includes those outside the window. Arrows show recorded directions. Moving dots mark new posts. A late post queued for Codex stays out of the next attempt. |
 | Messages | Expand unanswered questions to see up to 20 of them. Scroll up to read, then choose Follow to jump to the newest post. Viewing never acknowledges or answers a message. |
 | Worker activity | Compare the last actual activity with the heartbeat. A worker may be waiting for a decision. An idle author slot can coexist with active verification. |
 | Anvil State | Inspect each selected plan, including unassigned tasks and their blockers. A handoff needs verification and submission. Anvil can mark a task done before its checked commit is integrated. |
@@ -276,8 +284,26 @@ for a model output limit.
 
 ## Rollback and removal
 
-Pause dispatch if installation checks fail. Reconcile active work and claims,
-then close the settled run and preserve its private registry and evidence.
+Before changing either copy, stop dispatch and check all open threads.
+Reconcile claims and active workers, then close settled runs from their
+original threads. Check the installation and catalog for local edits. Stop
+on a conflict, an unexpected path or uncertain ownership. Preserve other
+plugins, settings and [private run data](security.md#private-state-and-retention).
+
+**Refresh the Git marketplace.** On a clean catalog, refresh only the named
+marketplace. Check its Board source and pinned revision before adding Board
+again. Stop if the upgrade reports errors.
+
+```sh
+codex plugin marketplace upgrade fakoli-agent-plugins --json
+codex plugin add codex-board@fakoli-agent-plugins --json
+```
+
+Confirm `git -C "$root" rev-parse HEAD` at the new `installedPath` matches
+the reviewed pin. Follow the [locked build](getting-started.md#marketplace-copy)
+again. Check `doctor` and `status` in a fresh session before dispatching.
+If the revision is unexpected, leave work paused until the catalog owner
+restores a trusted pin.
 
 **Git marketplace.** To remove only Board, run
 
@@ -285,8 +311,7 @@ then close the settled run and preserve its private registry and evidence.
 codex plugin remove codex-board@fakoli-agent-plugins
 ```
 
-Keep the shared marketplace registered. After an upgrade, rebuild from the
-new `installedPath` and check `doctor` and `status` in a fresh session.
+Keep the shared marketplace registered.
 
 **Standalone.** Use the installed executable to remove its local marketplace.
 
