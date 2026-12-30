@@ -563,6 +563,14 @@ fn separate_codex_threads_own_independent_runs() -> Result<()> {
         assert_eq!(cli.run_as(ALPHA, &["resume"])?["run_id"], first["run_id"]);
         cli.run_as(ALPHA, &["close"])?;
         wait_dropped(first_url)?;
+        let parent = fixture
+            .root
+            .join("registry/runs")
+            .join(codex_board::files::digest(
+                fixture.repo.as_os_str().as_encoded_bytes(),
+            ));
+        // Simulate an interruption between creating a run directory and saving it.
+        codex_board::files::private_dir(&parent.join(codex_board::files::id()))?;
         let replacement = start(ALPHA)?;
         assert_ne!(replacement["run_id"], first["run_id"]);
         assert_eq!(replacement["session_code"], first["session_code"]);
@@ -570,23 +578,20 @@ fn separate_codex_threads_own_independent_runs() -> Result<()> {
         assert_eq!(view_get(&replacement_url, Some(first_key))?.0, 403);
         assert_eq!(cli.run_as(BETA, &["status"])?["run_id"], second["run_id"]);
         assert_eq!(view_get(second_url, None)?.0, 200);
-        let parent = fixture
-            .root
-            .join("registry/runs")
-            .join(codex_board::files::digest(
-                fixture.repo.as_os_str().as_encoded_bytes(),
-            ));
         let pointer = parent.join(format!("current-{alpha}.json"));
         let original_pointer = codex_board::files::read_json(&pointer)?;
         assert_eq!(original_pointer.as_str(), replacement["run_id"].as_str());
         // A missing pointer must not permit a second open run for this thread.
         fs::remove_file(&pointer)?;
         assert!(start(ALPHA).is_err());
+        assert!(cli.run_as(ALPHA, &["status"]).is_err());
         assert!(!pointer.try_exists()?);
         wait_dropped(&replacement_url)?;
         // A stale pointer to the closed run must not hide the open replacement.
         codex_board::files::atomic_json(&pointer, &first["run_id"])?;
         assert!(start(ALPHA).is_err());
+        assert!(cli.run_as(ALPHA, &["status"]).is_err());
+        assert!(cli.run_as(ALPHA, &["messages"]).is_err());
         assert_eq!(
             codex_board::files::read_json(&pointer)?.as_str(),
             first["run_id"].as_str()
