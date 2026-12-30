@@ -1,0 +1,181 @@
+:root {
+  --ink: #15231d;
+  --green: #14604a;
+  --paper: #f8f8f3;
+  --quiet: #4d5b54;
+  --line: #d7ddd6;
+  --lime: #c2f77e;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font: 16px/1.55 "Helvetica Neue", Arial, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, h3, p, ol, dl, dd { margin: 0 }
+a { color: inherit; text-decoration: none; font-weight: 600 }
+a:hover { text-decoration: underline; text-underline-offset: 4px }
+:focus-visible { outline: 3px solid var(--green); outline-offset: 4px }
+.wrap { width: min(89%, 1240px); margin: auto }
+header { border-bottom: 1px solid var(--line) }
+header .wrap, footer .wrap, nav, .brand, .actions, .install, .toolbar, h3, #controls, #steps {
+  display: flex;
+  align-items: center;
+}
+header .wrap, footer .wrap, h3 { justify-content: space-between }
+header .wrap { min-height: 86px }
+.brand { gap: 10px; font-size: 23px; font-weight: 700; letter-spacing: -1px }
+.brand svg { width: 33px; color: var(--green) }
+nav { gap: clamp(18px, 3vw, 42px); font-size: 15px }
+nav a { padding-block: 10px }
+.source { padding: 8px 17px; border: 1px solid #acb8ad; border-radius: 8px }
+.source span { margin-left: 5px }
+
+.hero {
+  display: grid;
+  grid-template-columns: 46fr 54fr;
+  gap: 5%;
+  align-items: center;
+  padding: clamp(56px, 6.3vw, 96px) 0;
+}
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--green);
+  font: bold 13px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .1em;
+}
+.eyebrow::before { content: ""; width: 32px; height: 2px; background: currentColor }
+h1 { font-size: clamp(52px, 6.18vw, 88px); line-height: .99; letter-spacing: -.055em; margin: 24px 0 }
+em { font: italic 1em/1 Georgia, "Times New Roman", serif; letter-spacing: -.045em; color: var(--green) }
+.lead { max-width: 420px; color: var(--quiet); font-size: clamp(18px, 1.5vw, 21px); line-height: 1.5 }
+.actions { flex-wrap: wrap; gap: 22px 28px; margin-top: 36px }
+.actions span, #setup a span { font-size: 20px; line-height: 1 }
+.install { gap: 20px; background: var(--green); color: white; padding: 15px 22px; border-radius: 9px }
+.install:hover { background: #104734; text-decoration: none }
+
+/* The entire sample is readable before the script enables step controls. */
+#example {
+  --panel: #131d1e;
+  --muted: #b3c2bf;
+  --border: #344443;
+  min-width: 0;
+  border-radius: 20px;
+  background: var(--panel);
+  color: #fbfff9;
+  box-shadow: 0 24px 54px -26px #1a3c366b, 0 4px 10px #1a3c3614;
+}
+.toolbar { padding: 18px 24px; gap: 20px; border-bottom: 1px solid var(--border) }
+.toolbar h2 { font-size: 17px; margin-right: auto; letter-spacing: -.03em }
+.toolbar p { font: 13px var(--mono); color: var(--muted) }
+.toolbar b { color: var(--lime); font-weight: normal }
+.network {
+  padding: 5px 0;
+  background: radial-gradient(#71888540 1px, transparent 1px) center / 16px 16px, #10191a;
+}
+#diagram { width: 95%; display: block; margin: auto }
+#diagram rect { fill: #203031; stroke: #536460 }
+#diagram text { font-size: 18px; font-weight: 600; fill: white }
+#diagram .role { font: 14px var(--mono); fill: var(--muted) }
+.eyes { fill: var(--panel) }
+.wires, [data-route] { fill: none; stroke: #657674; stroke-width: 2 }
+[data-route] { display: none; stroke: var(--lime); stroke-width: 3; marker-end: url(#arrow) }
+[data-route].active { display: block }
+#messages { list-style: none; padding: 0 26px; border-top: 1px solid var(--border) }
+#messages li { padding-block: 21px }
+#messages li:not([hidden]) ~ li { border-top: 1px solid var(--border) }
+h3 { font-size: 17px; gap: 6px; flex-wrap: wrap; letter-spacing: -.015em }
+h3 span { color: var(--lime); font: 13px var(--mono); letter-spacing: 0 }
+#messages p { font-size: 16px; color: #d5dfdc; margin-top: 6px }
+#messages:has([hidden]) p { min-height: 4.65em }
+
+#controls { padding: 12px 24px; border-top: 1px solid var(--border); gap: 10px }
+#position { color: var(--muted); font: 14px var(--mono); white-space: nowrap }
+button {
+  cursor: pointer;
+  height: 42px;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  border-radius: 7px;
+}
+button:focus-visible { outline-color: var(--lime); outline-offset: 1px }
+#steps { margin-right: auto }
+#steps button { font-size: 0; background: transparent; padding: 0 3px; width: clamp(24px, 2.2vw, 32px) }
+#steps button::after { content: ""; display: block; height: 4px; border-radius: 3px; background: #7a8a87 }
+#steps button[aria-pressed=true]::after { background: var(--lime) }
+#steps button:hover::after { background: white }
+#previous { background: none; border: 1px solid #657674; width: 44px; font-size: 22px }
+#next { background: var(--lime); color: var(--ink); font-size: 15px; font-weight: 700; padding: 0 16px }
+#next span { font-size: 18px; margin-left: 6px }
+#next:hover { background: #d9ffaa }
+#previous:hover { border-color: white }
+
+.workflow, #setup { display: grid; border-top: 1px solid var(--line); padding-block: 54px; gap: 5% }
+.workflow { grid-template-columns: repeat(3, 1fr) }
+.workflow h2 { display: flex; align-items: baseline; gap: 14px; font-size: 21px; letter-spacing: -.04em }
+.workflow span { font: 14px var(--mono); color: var(--green) }
+.workflow p, #setup p { margin: 12px 0 0; color: var(--quiet); font-size: 17px }
+#setup { grid-template-columns: 46fr 54fr; padding-block: 68px }
+#setup h2 { font-size: 38px; letter-spacing: -.05em; line-height: 1.1 }
+#setup p { max-width: 370px; margin-bottom: 20px }
+#setup a { color: var(--green) }
+dl { display: grid; grid-template-columns: max-content 1fr; align-content: start; gap: 16px 30px }
+dt { font-weight: 600 }
+dd { color: var(--quiet) }
+code { font: 14px var(--mono); overflow-wrap: anywhere }
+footer { border-top: 1px solid var(--line) }
+footer .wrap { min-height: 90px; color: var(--quiet); font-weight: bold }
+@media (max-width: 1080px) {
+  .wrap { width: 92% }
+  .hero { column-gap: 3% }
+  .actions { gap: 16px; font-size: 15px }
+  .install { padding: 14px 18px; gap: 12px }
+  .toolbar { padding-inline: 18px; gap: 12px }
+  .toolbar p { font-size: 12px }
+}
+@media (max-width: 900px) {
+  .wrap { width: min(90%, 660px) }
+  .hero, #setup, .workflow { grid-template-columns: 1fr; gap: 36px }
+  h1 { font-size: clamp(44px, 11vw, 78px) }
+  .lead { max-width: 540px }
+  header .wrap, footer .wrap { flex-wrap: wrap; gap: 10px; padding-block: 14px }
+  .hero, .workflow, #setup { padding-block: 44px }
+}
+@media (max-width: 640px) {
+  .wrap { width: 90% }
+  nav { gap: 0; width: 100%; justify-content: space-between; font-size: 14px }
+  .source { padding: 8px 0; border: none }
+  .source span { margin: 0 }
+  .hero { padding-top: 32px }
+  h1 { font-size: 13.4vw; margin: 18px 0 }
+  .actions { margin-top: 24px; gap: 16px; font-size: 14px }
+  .install { padding: 14px; gap: 8px }
+  .toolbar { padding: 16px; gap: 6px 14px; flex-wrap: wrap }
+  .toolbar h2 { width: 100% }
+  #diagram { width: 100% }
+  #diagram text { font-size: 23px }
+  #diagram .role { font-size: 19px }
+  #messages { padding-inline: 16px }
+  #messages:has([hidden]) p { min-height: 6.2em }
+  #controls { padding: 10px 12px; gap: 5px }
+  #position { font-size: 12px }
+  #steps button { width: 24px }
+  #previous { width: 38px }
+  #next { padding: 0 12px }
+  #next span { display: none }
+  dl { grid-template-columns: 1fr; gap: 2px }
+  dd + dt { margin-top: 14px }
+}
+@media (max-width: 355px) {
+  #position { display: none }
+  nav { font-size: 12px }
+  #messages:has([hidden]) p { min-height: 7.75em }
+  #steps button { width: 25px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-route].active { animation: reveal .22s ease-out }
+  @keyframes reveal { from { opacity: .35 } }
+}

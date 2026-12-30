@@ -19,6 +19,7 @@ const WEB: &[&str] = &[
     "board/web/viewer.css",
     "board/web/viewer.js",
 ];
+const SITE: &[&str] = &["site/index.html", "site/board.css", "site/example.js"];
 const IGNORED: &[&str] = &[
     ".env",
     ".env.local",
@@ -51,11 +52,16 @@ const REQUIRED: &[&str] = &[
     "board/Cargo.lock",
     "docs/guide.test.mjs",
     "tests/worker.test.mjs",
+    "tests/site.test.mjs",
 ];
 
 fn public_path(path: &str) -> Result<()> {
     relative(path)?;
-    if REQUIRED.contains(&path) || PLUGIN.contains(&path) || WEB.contains(&path) {
+    if REQUIRED.contains(&path)
+        || PLUGIN.contains(&path)
+        || WEB.contains(&path)
+        || SITE.contains(&path)
+    {
         return Ok(());
     }
     ensure!(
@@ -153,7 +159,7 @@ fn check_payload(repo: &Path) -> Result<()> {
         // Anvil clean copies and unpacked source releases have no Git index.
         tracked = archived_files(repo)?;
     }
-    for path in REQUIRED.iter().chain(PLUGIN).chain(WEB) {
+    for path in REQUIRED.iter().chain(PLUGIN).chain(WEB).chain(SITE) {
         ensure!(tracked.contains(*path), "missing public file: {path}");
     }
     for path in tracked {
@@ -195,7 +201,7 @@ fn public_payload_and_plugin_are_clean() -> Result<()> {
 
 #[test]
 fn rejects_private_state_and_extra_runtime_files() {
-    for path in WEB {
+    for path in WEB.iter().chain(SITE) {
         assert!(
             public_path(path).is_ok(),
             "approved web asset rejected: {path}"
@@ -213,6 +219,14 @@ fn rejects_private_state_and_extra_runtime_files() {
         "board/web/assets/viewer.js",
         "board/web/viewer.css.map",
         "board/web/index.htm",
+        "site/other.js",
+        "site/.env",
+        "site/.hidden/index.html",
+        "site/assets/board.css",
+        "site/nested/example.js",
+        "site/index.htm",
+        "site/board.css.map",
+        "site/example.mjs",
     ] {
         assert!(public_path(path).is_err());
     }
