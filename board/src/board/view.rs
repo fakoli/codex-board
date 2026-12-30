@@ -4,7 +4,9 @@ use crate::{anvil::valid_commit, journal::attempt_label};
 
 impl Board {
     pub(crate) fn watching(root: &Path, repo: &Path, expected: &str) -> Result<Self> {
-        Self::load(root, repo, Some(id(expected)?))?.context("Missing run")
+        let board = Self::bound(root, repo, expected)?;
+        ensure!(!board.run.closed, "Run ended");
+        Ok(board)
     }
 
     pub(crate) fn viewer_directory(&self) -> &Path {

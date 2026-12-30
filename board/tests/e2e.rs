@@ -21,6 +21,7 @@ use std::{
 
 // Both candidates exit successfully. Independent review must also check what they print.
 const EXCHANGE: &str = r#"
+    if (process.env.CODEX_THREAD_ID !== undefined) process.exit(13);
     if (profile.kind === "review") {
       if (profile.writable_paths.length || profile.tools.join() !== "read,run_checks" ||
           /AUTHOR_PRIVATE|PEER_PRIVATE|Print one instead/.test(message + profile.prompt)) process.exit(2);
@@ -98,6 +99,7 @@ const EXCHANGE: &str = r#"
 struct Client<'a> {
     fixture: &'a Fixture,
     binary: PathBuf,
+    thread: Option<&'a str>,
 }
 
 impl<'a> Client<'a> {
@@ -105,6 +107,7 @@ impl<'a> Client<'a> {
         fs::create_dir(fixture.root.join("client"))?;
         let mut cli = Self {
             fixture,
+            thread: None,
             binary: env!("CARGO_BIN_EXE_codex-board").into(),
         };
         let installed = cli.run(&["install"])?;
@@ -121,6 +124,14 @@ impl<'a> Client<'a> {
 
     // A new coordinator process for every command. Nothing can rely on a warm session.
     fn run(&self, args: &[&str]) -> Result<Value> {
+        self.run_with(self.thread, args)
+    }
+
+    fn run_as(&self, thread_id: &str, args: &[&str]) -> Result<Value> {
+        self.run_with(Some(thread_id), args)
+    }
+
+    fn run_with(&self, thread_id: Option<&str>, args: &[&str]) -> Result<Value> {
         let root = &self.fixture.root;
         let mut cmd = clean_command(&self.binary);
         cmd.current_dir(&self.fixture.repo)
@@ -129,6 +140,9 @@ impl<'a> Client<'a> {
             .arg("--root")
             .arg(root.join("registry"))
             .args(args);
+        if let Some(thread_id) = thread_id {
+            cmd.env("CODEX_THREAD_ID", thread_id);
+        }
         let output = run_bounded(&mut cmd, None, Duration::from_secs(45), 1 << 20)?;
         ensure!(
             output.status.success(),
@@ -468,6 +482,72 @@ fn viewer_recovers_without_dispatch_and_ends_with_its_run() -> Result<()> {
     })
 }
 
+#[test]
+fn separate_codex_threads_own_independent_runs() -> Result<()> {
+    const ALPHA: &str = "thread-alpha-1a2b3c";
+    const BETA: &str = "thread-beta-4d5e6f";
+    const GAMMA: &str = "thread-gamma-7a8b9c";
+    common::fixture(|fixture| {
+        let cli = Client::install(fixture)?;
+        init(&cli)?;
+        let anvil = Anvil::new(&fixture.repo)?;
+        let _lease = fixture.claim(&anvil)?;
+        let start = |thread| cli.run_as(thread, &["start", "demo"]);
+        let (first, second) = thread::scope(|threads| {
+            let a = threads.spawn(|| start(ALPHA));
+            let b = start(BETA);
+            (a.join().unwrap(), b)
+        });
+        let (first, second) = (first?, second?);
+        assert_ne!(first["run_id"], second["run_id"]);
+        let (first_url, second_url) = (viewer_url(&first)?, viewer_url(&second)?);
+        let (first_port, first_key) = viewer_parts(first_url)?;
+        let (second_port, second_key) = viewer_parts(second_url)?;
+        assert_ne!(first_port, second_port);
+        assert!(first_key != second_key);
+        assert_eq!(view_get(first_url, Some(second_key))?.0, 403);
+        assert_eq!(view_get(second_url, Some(first_key))?.0, 403);
+        for (thread, started) in [(ALPHA, &first), (BETA, &second)] {
+            assert_eq!(started["dispatched"], json!([]));
+            let status = cli.run_as(thread, &["status"])?;
+            assert_eq!(status["run_id"], started["run_id"]);
+            let web = cli.run_as(thread, &["web"])?;
+            assert!(viewer_url(&web)? == viewer_url(started)?);
+            let data = wait_view(viewer_url(&web)?, |v| v["anvil"]["available"] == true)?;
+            for value in [started, &status, &web, &data] {
+                assert_absent(value, &[ALPHA.into(), BETA.into()]);
+            }
+            assert!(start(thread).is_err());
+        }
+        for other in [Some(GAMMA), None] {
+            assert!(cli.run_with(other, &["status"])?["run_id"].is_null());
+            for operation in ["pause", "resume", "close", "web", "messages"] {
+                assert!(cli.run_with(other, &[operation]).is_err());
+            }
+        }
+        for invalid in ["", "bad marker", "non-ascii-ø", &"a".repeat(129)] {
+            assert!(cli.run_as(invalid, &["status"]).is_err());
+        }
+        cli.run_as(ALPHA, &["pause"])?;
+        assert_eq!(cli.run_as(ALPHA, &["status"])?["paused"], true);
+        assert_eq!(cli.run_as(BETA, &["status"])?["paused"], false);
+        assert_eq!(cli.run_as(ALPHA, &["resume"])?["run_id"], first["run_id"]);
+        cli.run_as(ALPHA, &["close"])?;
+        wait_dropped(first_url)?;
+        let replacement = start(ALPHA)?;
+        assert_ne!(replacement["run_id"], first["run_id"]);
+        assert_eq!(view_get(viewer_url(&replacement)?, Some(first_key))?.0, 403);
+        assert_eq!(cli.run_as(BETA, &["status"])?["run_id"], second["run_id"]);
+        assert_eq!(view_get(second_url, None)?.0, 200);
+        cli.run_as(ALPHA, &["close"])?;
+        cli.run_as(BETA, &["close"])?;
+        wait_dropped(viewer_url(&replacement)?)?;
+        wait_dropped(second_url)?;
+        assert_eq!(anvil.status()?["active_claim_count"], 1);
+        Ok(())
+    })
+}
+
 fn check_exchange(cli: &Client<'_>) -> Result<()> {
     let messages = cli.run(&["messages", "--after", "0"])?;
     let events = messages["events"].as_array().unwrap();
@@ -694,7 +774,8 @@ fn installed_board_runs_two_plans_then_their_dependent() -> Result<()> {
 #[test]
 fn opted_in_run_reuses_author_slot_across_plans() -> Result<()> {
     unplanned_fixture(|fixture| {
-        let cli = Client::install(fixture)?;
+        let mut cli = Client::install(fixture)?;
+        cli.thread = Some("thread-using-retained-slots");
         fs::write(fixture.repo.join("sample.mjs"), "console.log(0);\n")?;
         git(&fixture.repo, &["add", "sample.mjs"])?;
         git(&fixture.repo, &["commit", "-m", "seed zero"])?;

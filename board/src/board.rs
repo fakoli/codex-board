@@ -1,5 +1,6 @@
 //! A coordinator chooses the next phases. Each attempt has a single writer.
 //! The journal and Anvil retain conversations and claims independently.
+mod session;
 mod view;
 
 use crate::{
@@ -38,6 +39,8 @@ pub struct Run {
     slots: Option<BTreeMap<String, String>>,
     contract: String,
     provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<session::Session>,
     pub brief: Value,
     pub attempts: BTreeMap<String, String>,
     #[serde(default)]
@@ -108,6 +111,26 @@ fn fingerprint(root: &Path) -> Result<String> {
     )?)?))
 }
 
+impl Run {
+    fn pointer(&self, parent: &Path) -> Result<PathBuf> {
+        session::pointer(
+            parent,
+            self.session.as_ref().map(|session| session.key.as_str()),
+        )
+    }
+
+    fn check_binding(&self, parent: &Path) -> Result<()> {
+        if let Some(session) = &self.session {
+            session.validate(parent)?;
+        }
+        ensure!(
+            read_json(&self.pointer(parent)?)? == self.id,
+            "The current run changed. Refresh status."
+        );
+        Ok(())
+    }
+}
+
 impl Board {
     pub fn start(
         root: &Path,
@@ -117,14 +140,15 @@ impl Board {
         settings: Value,
         more: bool,
     ) -> Result<Value> {
+        let thread = session::thread_key()?;
         let anvil = Anvil::new(repo)?;
         let preview = scheduler::schedule(&anvil, &plans, jobs, &[], &[], None)?;
         let brief = dispatch::prepare(root, repo, &preview, &settings)?;
         let root = private_dir(root)?;
         let parent = private_dir(&parent(&root, repo))?;
         let lock = private_lock(&parent.join("start.lock"))?;
-        lock.try_lock().context("Another coordinator is starting")?;
-        if let Some(previous) = Self::current(&root, repo)? {
+        lock.lock()?;
+        if let Some(previous) = Self::selected(&root, repo)? {
             ensure!(
                 previous.run.closed,
                 "A run exists. Inspect status and resume it before starting another."
@@ -142,6 +166,9 @@ impl Board {
             slots: more.then(BTreeMap::new),
             contract: contract(&preview)?,
             provider: fingerprint(&root)?,
+            session: thread
+                .map(|key| session::Session::allocate(&parent, key))
+                .transpose()?,
             brief,
             attempts: BTreeMap::new(),
             archived: vec![],
@@ -160,33 +187,50 @@ impl Board {
         };
         let _guard = board.journal.coordinator()?;
         board.save(&board.run)?;
-        atomic_json(&parent.join("current.json"), &json!(board.run.id))?;
+        atomic_json(&board.run.pointer(&parent)?, &json!(board.run.id))?;
+        drop(lock);
         board.schedule(&anvil, None)
     }
 
     pub(crate) fn selected_view(root: &Path, repo: &Path) -> Result<Self> {
-        let selected = read_json(&parent(root, repo).join("current.json"))?;
-        Self::watching(
-            root,
-            repo,
-            selected.as_str().context("Unknown run pointer")?,
-        )
+        let board = Self::selected(root, repo)?.context("Missing run")?;
+        ensure!(!board.run.closed, "Run ended");
+        Ok(board)
     }
 
     pub fn current(root: &Path, repo: &Path) -> Result<Option<Self>> {
-        Self::load(root, repo, None)
+        let Some(mut board) = Self::selected(root, repo)? else {
+            return Ok(None);
+        };
+        board.journal = Journal::open(&board.directory, &board.run.project, &board.run.id)?;
+        Ok(Some(board))
     }
 
-    fn load(root: &Path, repo: &Path, watching: Option<&str>) -> Result<Option<Self>> {
+    fn selected(root: &Path, repo: &Path) -> Result<Option<Self>> {
         let parent = parent(root, repo);
-        let pointer = parent.join("current.json");
+        let pointer = session::pointer(&parent, session::thread_key()?.as_deref())?;
         files::refuse_links(&pointer)?;
         if !pointer.try_exists()? {
             return Ok(None);
         }
         let selected = read_json(&pointer)?;
-        let key = id(selected.as_str().context("Unknown run pointer")?)?;
-        let directory = parent.join(key);
+        let board = Self::bound(
+            root,
+            repo,
+            selected.as_str().context("Unknown run pointer")?,
+        )?;
+        ensure!(
+            board.run.pointer(&parent)? == pointer,
+            "Run belongs to a different session"
+        );
+        Ok(Some(board))
+    }
+
+    // Detached processes have a clean environment. Use the launcher's pinned run
+    // and verify that its own thread still points to it, even while a sibling starts.
+    pub(crate) fn bound(root: &Path, repo: &Path, expected: &str) -> Result<Self> {
+        let parent = parent(root, repo);
+        let directory = parent.join(id(expected)?);
         ensure!(
             directory.is_dir() && directory.join("journal.sqlite3").is_file(),
             "Missing run data. Restore the private registry."
@@ -194,28 +238,23 @@ impl Board {
         let run: Run = serde_json::from_value(read_json(&directory.join("run.json"))?)?;
         ensure!(
             run.version == 1
-                && run.id == key
+                && run.id == expected
                 && run.repo == repo
                 && run.identity == identity(repo)?,
             "Unknown run format or different checkout. Restore the original project."
         );
-        let journal = if let Some(expected) = watching {
-            ensure!(run.id == expected && !run.closed, "Run ended");
-            for path in [root, &parent, &directory] {
-                crate::journal::existing_private_dir(path)?;
-            }
-            // A busy journal must not delay telemetry, Anvil reads or shutdown.
-            Journal::paths(&directory, &run.project, &run.id)?
-        } else {
-            private_dir(root)?;
-            Journal::open(&directory, &run.project, &run.id)?
-        };
-        Ok(Some(Self {
+        run.check_binding(&parent)?;
+        for path in [root, &parent, &directory] {
+            crate::journal::existing_private_dir(path)?;
+        }
+        // A busy journal must not delay telemetry, Anvil reads or shutdown.
+        let journal = Journal::paths(&directory, &run.project, &run.id)?;
+        Ok(Self {
             root: root.into(),
             directory,
             run,
             journal,
-        }))
+        })
     }
     fn save(&self, run: &Run) -> Result<()> {
         atomic_json(
@@ -230,6 +269,8 @@ impl Board {
                 && read_json(&self.directory.join("run.json"))? == serde_json::to_value(&self.run)?,
             "The run changed or is closed. Refresh status."
         );
+        self.run
+            .check_binding(&parent(&self.root, &self.run.repo))?;
         Ok(guard)
     }
     pub fn authority(&self) -> Result<Anvil> {
@@ -331,7 +372,7 @@ impl Board {
         )
     }
     pub fn reply(&self, question: &str, body: &str) -> Result<Value> {
-        ensure!(!self.run.closed, "Run is closed");
+        let _guard = self.guard()?;
         let pending = self
             .journal
             .questions()?
