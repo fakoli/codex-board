@@ -82,6 +82,36 @@ fn parent(root: &Path, repo: &Path) -> PathBuf {
         .join(files::digest(repo.as_os_str().as_encoded_bytes()))
 }
 
+// A missing or stale pointer must not hide an open run bound to this session.
+// Called only under the checkout start lock so concurrent starts stay serialized.
+fn has_open_run(parent: &Path, repo: &Path, key: Option<&str>) -> Result<bool> {
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if id(name).is_err() {
+            continue;
+        }
+        let path = entry.path();
+        ensure!(
+            !entry.file_type()?.is_symlink(),
+            "Unexpected link in run directory"
+        );
+        crate::journal::existing_private_dir(&path)?;
+        let run: Run = serde_json::from_value(read_json(&path.join("run.json"))?)?;
+        ensure!(
+            run.version == 1 && run.id == name && run.repo == repo,
+            "Unknown run format or different checkout"
+        );
+        if !run.closed && run.session.as_ref().map(|session| session.key.as_str()) == key {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn tasks(schedule: &Value) -> Result<&Vec<Value>> {
     schedule["tasks"].as_array().context("Invalid task list")
 }
@@ -154,6 +184,10 @@ impl Board {
                 "A run exists. Inspect status and resume it before starting another."
             );
         }
+        ensure!(
+            !has_open_run(&parent, repo, thread.as_deref())?,
+            "An open run exists for this session. Restore its pointer and resume it before starting another."
+        );
         let run = Run {
             version: 1,
             id: files::id(),
