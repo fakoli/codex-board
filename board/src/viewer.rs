@@ -258,6 +258,10 @@ fn route(request: &httparse::Request<'_, '_>, host: &str, key: &str) -> Option<R
     }
     let mut found_host = false;
     let mut authorized = false;
+    let mut has_origin = false;
+    let mut fetch_site = None;
+    let mut fetch_mode = None;
+    let mut fetch_destination = None;
     for header in request.headers.iter() {
         let value = std::str::from_utf8(header.value).ok()?;
         match header.name.to_ascii_lowercase().as_str() {
@@ -265,9 +269,14 @@ fn route(request: &httparse::Request<'_, '_>, host: &str, key: &str) -> Option<R
             "authorization" if !authorized && value.strip_prefix("Bearer ") == Some(key) => {
                 authorized = true
             }
-            "origin" if value.strip_prefix("http://") != Some(host) => return None,
-            "sec-fetch-site" if !matches!(value, "same-origin" | "none") => return None,
-            "host" | "authorization" | "transfer-encoding" | "content-length" | "upgrade" => {
+            "origin" if !has_origin && value.strip_prefix("http://") == Some(host) => {
+                has_origin = true
+            }
+            "sec-fetch-site" if fetch_site.is_none() => fetch_site = Some(value),
+            "sec-fetch-mode" if fetch_mode.is_none() => fetch_mode = Some(value),
+            "sec-fetch-dest" if fetch_destination.is_none() => fetch_destination = Some(value),
+            "origin" | "sec-fetch-site" | "sec-fetch-mode" | "sec-fetch-dest" | "host"
+            | "authorization" | "transfer-encoding" | "content-length" | "upgrade" => {
                 return None;
             }
             _ => {}
@@ -275,6 +284,19 @@ fn route(request: &httparse::Request<'_, '_>, host: &str, key: &str) -> Option<R
     }
     if !found_host {
         return None;
+    }
+    // Links from chat may navigate to the empty HTML only. The feed stays same-origin.
+    match fetch_site {
+        None | Some("none" | "same-origin") => {}
+        Some("same-site" | "cross-site")
+            if request.path == Some("/")
+                && !has_origin
+                && fetch_mode == Some("navigate")
+                && fetch_destination == Some("document") =>
+        {
+            return Some(Resource::Page);
+        }
+        _ => return None,
     }
     match request.path? {
         "/" => Some(Resource::Page),
@@ -417,5 +439,27 @@ fn viewer_routes_require_local_host_and_private_data_requires_a_key() {
         ("Host:", "Origin: http://127.0.0.1:5678\r\nHost:"),
     ] {
         assert_eq!(parse(&valid.replace(before, after)), None);
+    }
+
+    // Following the link from a chat opens a document before the page reads its feed.
+    let click = "GET / HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nSec-Fetch-Site: cross-site\r\n\
+                 Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n";
+    assert_eq!(parse(click), Some(Resource::Page));
+    assert_eq!(
+        parse(&click.replace("cross-site", "same-site")),
+        Some(Resource::Page)
+    );
+    for (before, after) in [
+        ("navigate", "cors"),
+        ("document", "iframe"),
+        ("Host:", "Origin: null\r\nHost:"),
+        ("/ ", "/viewer.js "),
+        ("Host:", "Sec-Fetch-Site: same-origin\r\nHost:"),
+        (
+            "GET / HTTP/1.1",
+            "GET /api/view HTTP/1.1\r\nAuthorization: Bearer example",
+        ),
+    ] {
+        assert_eq!(parse(&click.replace(before, after)), None);
     }
 }
