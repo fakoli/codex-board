@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote } from "../board/web/viewer.js";
+import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -146,12 +146,18 @@ test("queued posts show the original attempt and keep historical recipients as d
   };
   assert.equal(queuedNote(late), "Queued for Codex · originally for mira · attempt cb786501");
   assert.equal(queuedNote({...late, original_attempt: null}), "Queued for Codex · originally for mira");
+  const queuedFromCodex = {...late, sender: "codex", sender_attempt: "codex"};
+  assert.equal(routeDestination(late), "Codex queue · for mira");
+  assert.equal(routeDestination(queuedFromCodex), "Codex queue · for mira");
+  assert.equal(routeDestination({...late, original_recipient: null}), "Codex queue");
+  assert.equal(routeDestination({...late, queued_for_codex: false}), "Codex");
+  assert.equal(routeDestination(sample.events.rows[0]), "atlas");
 
   const workers = [
     ...sample.telemetry.rows,
     {...sample.telemetry.rows[0], name: "mira", attempt: "B2", task_id: "ui:T001"},
   ];
-  const actors = actorMap(workers, [sample.events.rows[0], late]);
+  const actors = actorMap(workers, [sample.events.rows[0], queuedFromCodex, late]);
   assert.deepEqual([...actors.keys()], ["codex", "A1", "B2", "cb786501"]);
   assert.equal(actors.get("cb786501").name, "mira");
   assert.equal(actors.get("cb786501").detail, "Attempt cb786501");
@@ -169,6 +175,13 @@ test("a recorded task phase can outlive its worker", () => {
     ["verifying", "starting", "Verifying"],
     ["parked", "waiting", "Parked"],
     ["done", null, "Done"],
+    ["working", "settling", "Working"],
+    ["verifying", "settling", "Verifying"],
+    ["working", "closing", "Working"],
+    ["verifying", "closing", "Verifying"],
+    ["working", "done", "Done"],
+    ["verifying", "interrupted", "Interrupted"],
+    ["working", "failed", "Failed"],
   ]) {
     const worker = {...sample.telemetry.rows[0], phase, status};
     assert.equal(actorMap([worker], []).get(worker.attempt).detail, label);

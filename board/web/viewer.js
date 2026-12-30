@@ -64,13 +64,19 @@ function avatar(name) {
   return icon;
 }
 
+export function routeDestination(event) {
+  if (!event.queued_for_codex) return displayName(event.recipient);
+  return "Codex queue" + (event.original_recipient ? " · for " + displayName(event.original_recipient) : "");
+}
+
 function route(event) {
-  const label = name => {
-    const node = element("b", "", displayName(name));
+  const label = (name, text = displayName(name)) => {
+    const node = element("b", "", text);
     node.dataset.color = color(name);
     return node;
   };
-  return element("span", "route", label(event.sender), element("span", "arrow", "→"), label(event.recipient));
+  return element("span", "route", label(event.sender), element("span", "arrow", "→"),
+    label(event.recipient, routeDestination(event)));
 }
 
 export function queuedNote(event) {
@@ -95,6 +101,9 @@ function workerState({phase, status}) {
   // A recorded task phase can outlive its worker.
   if (!["working", "waiting", "parked", "verifying"].includes(phase) ||
       ["busy", "starting", "waiting"].includes(status)) return title(phase);
+  if (["working", "verifying"].includes(phase) && ["settling", "closing"].includes(status)) {
+    return title(phase);
+  }
   return status ? title(status) : "Unobserved";
 }
 
@@ -218,7 +227,9 @@ function graph(workers, events, selected, fresh, select) {
     const path = `M${x} ${y} C${x + side * bend} ${y} ${endX + endSide * bend} ${endY} ${endX} ${endY}`;
     const group = vector("g", {fill: "var(--tone)", opacity: event === latest || moving.has(event.seq) ? 1 : .5});
     group.dataset.color = color(event.sender);
-    group.append(vector("path", {d: path, fill: "none", stroke: "var(--tone)", "stroke-width": 1.6}));
+    const stroke = {d: path, fill: "none", stroke: "var(--tone)", "stroke-width": 1.6};
+    if (event.queued_for_codex) stroke["stroke-dasharray"] = "6 4";
+    group.append(vector("path", stroke));
     group.append(vector("path", {d: `M${endX} ${endY}l${endSide * 8} -4v8Z`}));
     routes.append(group);
     if (moving.has(event.seq) && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -232,7 +243,7 @@ function graph(workers, events, selected, fresh, select) {
   }
   byId("latest").replaceChildren(...latest ? [
     "Latest", route(latest), element("span", "code", "#" + latest.seq),
-    latest.queued_for_codex ? "Queued for Codex" : title(latest.kind)
+    title(latest.kind)
   ] : [selected ? "No messages for this participant" : "Waiting for the first message"]);
 }
 
