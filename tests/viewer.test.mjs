@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination } from "../board/web/viewer.js";
+import { matchesParticipant, journalCursor, freshEvents, taskSummary, actorMap, queuedNote, routeDestination, feedFresh, projectTelemetry } from "../board/web/viewer.js";
 
 const sample = {
   plans: ["api", "ui"],
@@ -212,6 +212,34 @@ test("freshEvents returns strictly newer seqs ascending without duplicates", () 
   assert.deepEqual(freshEvents(rows, 1).map((event) => event.seq), [2, 3, 4]);
   assert.deepEqual(freshEvents(rows, 2).map((event) => event.seq), [3, 4]);
   assert.deepEqual(freshEvents(rows, 4).map((event) => event.seq), []);
+});
+
+test("unavailable or stale telemetry projects stale rows without live ages or slot state", () => {
+  const row = sample.telemetry.rows[0];
+  const sampled = sample.telemetry.sampled_at;
+  assert.equal(feedFresh(sample.telemetry, sampled + 4999), true);
+  assert.equal(feedFresh(sample.telemetry, sampled + 5000), false);
+  for (const feed of [
+    {...sample.telemetry, available: false, sampled_at: sampled + 4999},
+    {...sample.telemetry, sampled_at: sampled},
+  ]) {
+    const projected = projectTelemetry(feed, sampled + 5000);
+    assert.equal(projected.fresh, false);
+    const stale = projected.rows[0];
+    assert.deepEqual(
+      {name: stale.name, task_id: stale.task_id, attempt: stale.attempt, phase: stale.phase},
+      {name: row.name, task_id: row.task_id, attempt: row.attempt, phase: row.phase},
+    );
+    assert.deepEqual(
+      [stale.status, stale.slot, stale.delayed, stale.elapsed_ms, stale.stage_elapsed_ms,
+        stale.heartbeat_age_ms, stale.activity_age_ms],
+      [null, null, false, null, null, null, null],
+    );
+    assert.equal(actorMap(projected.rows, []).get(row.attempt).detail, "Stale");
+  }
+  const fresh = projectTelemetry(sample.telemetry, sampled + 4999);
+  assert.equal(fresh.fresh, true);
+  assert.equal(fresh.rows[0], row);
 });
 
 test("taskSummary counts totals, done statuses, and blocked non-done tasks", () => {

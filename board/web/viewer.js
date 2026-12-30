@@ -20,6 +20,28 @@ export function taskSummary(tasks) {
   return {total: tasks.length, done, blocked};
 }
 
+const FEED_MAX_AGE_MS = 5000;
+
+export function feedFresh(feed, now = Date.now()) {
+  return Boolean(feed.available && feed.sampled_at && now - feed.sampled_at < FEED_MAX_AGE_MS);
+}
+
+export function projectTelemetry(feed, now = Date.now()) {
+  const fresh = feedFresh(feed, now);
+  const rows = fresh ? feed.rows : feed.rows.map(row => ({
+    ...row,
+    stale: true,
+    status: null,
+    slot: null,
+    delayed: false,
+    elapsed_ms: null,
+    stage_elapsed_ms: null,
+    heartbeat_age_ms: null,
+    activity_age_ms: null,
+  }));
+  return {...feed, fresh, rows};
+}
+
 const byId = id => document.getElementById(id);
 const clock = date => new Date(date).toLocaleTimeString([], {hour12: false});
 const displayName = name => name === "codex" ? "Codex" : name;
@@ -97,7 +119,8 @@ function message(event) {
   return element("article", "", element("div", "byline", route(event), time), element("p", "", event.body), meta);
 }
 
-function workerState({phase, status}) {
+function workerState({phase, status, stale}) {
+  if (stale) return "Stale";
   // A recorded task phase can outlive its worker.
   if (!["working", "waiting", "parked", "verifying"].includes(phase) ||
       ["busy", "starting", "waiting"].includes(status)) return title(phase);
@@ -121,7 +144,7 @@ function roster(rows) {
     if (row.slot) state.append(element("small", "", "Slot " + words(row.slot)));
     if (row.submitted) state.append(element("small", "", "Submitted"));
     if (row.delayed) state.append(element("span", "warning", "Delayed"));
-    const stale = row.heartbeat_age_ms >= 5000;
+    const stale = row.stale || row.heartbeat_age_ms >= 5000;
     return element("div", "worker", identity, state, metric("Elapsed", row.elapsed_ms),
       metric("Last activity", row.activity_age_ms, row.delayed), metric(stale ? "Stale heartbeat" : "Heartbeat", row.heartbeat_age_ms, stale));
   });
@@ -264,6 +287,15 @@ function viewer() {
     connection.textContent = label;
     notice.hidden = false;
     notice.textContent = detail + " Use codex-board web for a private link to an active run.";
+    if (snapshot?.telemetry.fresh) {
+      const telemetry = projectTelemetry({...snapshot.telemetry, available: false});
+      snapshot = {...snapshot, telemetry};
+      const signal = byId("telemetry-state");
+      signal.hidden = false;
+      signal.textContent = "Telemetry stale · disconnected";
+      if (telemetry.sampled_at) roster(telemetry.rows);
+      render();
+    }
   }
 
   function select(name) {
@@ -342,15 +374,17 @@ function viewer() {
   new ResizeObserver(() => render(true)).observe(byId("map").parentElement);
 
   function update(data) {
-    snapshot = data;
+    const now = Date.now();
+    const telemetry = projectTelemetry(data.telemetry, now);
+    snapshot = {...data, telemetry};
     document.querySelector("main").hidden = false;
     notice.hidden = true;
     let healthy = true;
     for (const [id, label] of [["events","Journal"], ["telemetry","Telemetry"], ["anvil","Anvil State"]]) {
       const feed = data[id];
       const signal = byId(id + "-state");
-      const age = feed.sampled_at && Date.now() - feed.sampled_at;
-      signal.hidden = Boolean(feed.available && feed.sampled_at && age < 5000);
+      const age = feed.sampled_at && now - feed.sampled_at;
+      signal.hidden = id === "telemetry" ? telemetry.fresh : feedFresh(feed, now);
       if (!signal.hidden) {
         healthy = false;
         signal.textContent = label + (feed.sampled_at ? " stale · last read " + duration(age) + " ago" :
@@ -359,8 +393,8 @@ function viewer() {
     }
     connection.textContent = data.paused ? "Run paused" : healthy ? "Live" : "Partial data";
     connection.className = !data.paused && healthy ? "live" : "";
-    byId("updated").textContent = clock(Date.now());
-    if (data.telemetry.sampled_at) roster(data.telemetry.rows);
+    byId("updated").textContent = clock(now);
+    if (telemetry.sampled_at) roster(telemetry.rows);
     else byId("worker-count").textContent = "—";
     if (!data.anvil.sampled_at) byId("summary").textContent = "—";
     else if (planRead !== data.anvil.sampled_at) {
